@@ -44,6 +44,10 @@ class TestApp(unittest.TestCase):
         self.s = appmod.state()
         self.assertEqual(self.client.post("/api/camera/start").status_code, 200)
         self.s.skills.sleep = lambda s: None
+        # Existing endpoint fixtures provide the second-stage answer only.
+        route = patch.object(appmod.dialogue, "classify", return_value="action")
+        self.route = route.start()
+        self.addCleanup(route.stop)
 
     def tearDown(self):
         appmod.shutdown_camera()
@@ -136,6 +140,7 @@ class TestApp(unittest.TestCase):
         self.assertIs(self.s.cam, replacement)
 
     def test_command_vlm_error_is_visible_and_safe(self):
+        self.route.return_value = "visual_question"
         self.s.vlm = lambda *args: (_ for _ in ()).throw(RuntimeError("provider unavailable"))
         r = self.client.post('/api/command', json={'text': '水杯是什么牌子'})
         self.assertEqual(r.status_code, 200)
@@ -145,6 +150,7 @@ class TestApp(unittest.TestCase):
         self.assertEqual(self.s.status, 'idle')
 
     def test_visual_question_is_answered_without_any_action(self):
+        self.route.return_value = "visual_question"
         self.s.vlm = lambda system, user, image: (
             "农夫山泉，瓶身四个大字都快跳出来了。" if "用户只是在询问图片" in system else
             self.fail("visual questions must bypass action planning"))
@@ -154,12 +160,15 @@ class TestApp(unittest.TestCase):
         self.assertEqual(r.json()['mode'], 'visual_question')
         self.assertEqual(self.s.status, 'idle')
 
-    def test_question_mark_does_not_cancel_an_explicit_action(self):
-        self.assertTrue(appmod.is_visual_question('这瓶水是什么牌子？'))
-        self.assertFalse(appmod.is_visual_question('用机械臂抓取一瓶健康的水？'))
-        self.assertFalse(appmod.is_visual_question('把水递给我好吗？'))
+    def test_semantic_ambiguity_does_not_start_simulation(self):
+        self.route.return_value = "clarify"
+        self.s.vlm = lambda *args: self.fail("clarification must not invoke planner")
+        result = self.client.post("/api/command", json=dict(text="弄一下", simulate=True)).json()
+        self.assertEqual(result["steps"], [])
+        self.assertEqual(result["mode"], "clarify")
 
     def test_conversation_uses_new_detections_and_page_memory(self):
+        self.route.side_effect = ['visual_question', 'clarify', 'action', 'clarify']
         calls = []
         def answer(system, user, image):
             calls.append(user)
@@ -178,7 +187,44 @@ class TestApp(unittest.TestCase):
         self.client.post("/api/conversation/clear",json=dict(text="",session="one"))
         self.assertEqual(ask("把它递给我")["mode"], "clarify")
 
+    def test_recommendation_then_named_drink(self):
+        self.route.side_effect = ['visual_question', 'visual_question', 'visual_question', 'action']
+        calls = []
+        def reply(system, prompt, image):
+            calls.append((prompt, image))
+            return json.dumps(dict(say="东鹏特饮", items=["农夫山泉","东鹏特饮"],
+                                   focus="" if len(calls)==1 else "东鹏特饮",
+                                   steps=[dict(skill="pick",target=2),dict(skill="handover")]))
+        self.s.vlm = reply
+        def ask(text):
+            return self.client.post("/api/command",json=dict(text=text,session="demo")).json()
+        for text in ("桌子上有什么", "我现在困了你要拿什么给我", "东鹏特饮"):
+            r = ask(text)
+            self.assertEqual(r["mode"], "visual_question")
+            self.assertEqual(r["steps"], [])
+        self.assertIn("农夫山泉", calls[1][0])
+        with patch.object(appmod, "local_detections", return_value=self.fake_yolo_results()):
+            self.assertEqual(ask("拿东鹏特饮")["target_id"], 2)
+        self.assertTrue(all(image for _, image in calls))
+
+    def test_handover_after_chat(self):
+        self.route.side_effect = ['chat', 'chat', 'chat', 'action']
+        def answer(system, prompt, image):
+            if image is None:
+                return '{"say":"你好"}'
+            return json.dumps(dict(say="拿东鹏", focus="东鹏特饮", steps=[
+                dict(skill="pick", target=2), dict(skill="handover")]))
+        self.s.vlm = answer
+        def ask(text):
+            return self.client.post("/api/command", json=dict(text=text, session="clamp")).json()
+        for text in ("你好", "聊聊天", "今天过得怎么样"):
+            self.assertEqual(ask(text)["mode"], "chat")
+        with patch.object(appmod,"local_detections",return_value=self.fake_yolo_results()):
+            r = ask("把东鹏特饮夹给我啊")
+            self.assertEqual(r["target_id"], 2)
+            self.assertEqual([step["skill"] for step in r["steps"]], ["pick","handover"])
     def test_chat_without_camera_cannot_move(self):
+        self.route.return_value = "chat"
         self.client.post("/api/camera/stop")
         self.s.vlm = lambda system,user,image: json.dumps(dict(say="你好", steps=[dict(skill="handover")]))
         reply = self.client.post("/api/command", json=dict(text="你好", simulate=True)).json()
@@ -208,6 +254,7 @@ class TestApp(unittest.TestCase):
                 finish.set()
 
     def test_model_timeout(self):
+        self.route.return_value = "visual_question"
         self.s.vlm = lambda *a: (_ for _ in ()).throw(TimeoutError())
         res = self.client.post("/api/command", json=dict(text="桌上有什么？")).json()
         self.assertIn("超时",res["say"])
@@ -258,7 +305,7 @@ class TestApp(unittest.TestCase):
 
     def test_command_without_reference_uses_live_detection_ids(self):
         with patch.object(appmod, "local_detections", return_value={"objects": [], "object_map": {}, "annotated": self.cam.cur}):
-            self.s.vlm = lambda *a: self.fail("no detections must short circuit")
+            self.s.vlm = lambda *a: json.dumps({"steps": []})
             r = self.client.post("/api/command", json={"text": "拿一瓶水"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["mode"], "yolo")
@@ -315,6 +362,27 @@ class TestApp(unittest.TestCase):
         np.testing.assert_allclose(target["arm_xy_mm"], result["last"]["sim_xy_mm"], atol=6)
         self.assertEqual(self.client.get("/api/simulation/frame").headers["content-type"], "image/jpeg")
 
+    def test_web_never_opens_motor_transport(self):
+        with patch.dict(os.environ, HACKFLOW_ARM="mcu"), patch("hackflow.arm.open_serial_transport") as port:
+            state = appmod.State()
+            port.assert_not_called()
+            self.assertIsInstance(state.arm, appmod.FakeArm)
+        status = self.client.get("/api/state").json()
+        self.assertFalse(status["hardware_enabled"])
+        self.assertEqual(status["execution_modes"], ["preview", "mujoco"])
+
+    def test_execution_boundary(self):
+        with patch.object(self.s, "get_vlm") as model:
+            for extra in ({"simulate": "false"}, {"real_arm": True}, {"execution_mode": "mcu"},
+                          {"sim_goal_mm": [270, 0]}, {"arm_xy_mm": [270, 0]}, {"steps": []}):
+                with self.subTest(extra=extra):
+                    response = self.client.post("/api/command", json=dict(text="抓瓶子", **extra))
+                    self.assertEqual(response.status_code, 422)
+            response = self.client.post("/api/command", json=dict(text="抓瓶子", virtual_table=True))
+            self.assertEqual(response.status_code, 400)
+            model.assert_not_called()
+        self.assertEqual(self.s.arm.log, [])
+
     def test_virtual_table_preserves_out_of_bounds_calibration(self):
         self.s.frame_shape = (1080, 1440, 3)
         self.s.vlm = lambda *a: json.dumps({"steps": [{"skill": "pick", "target": 6},
@@ -331,6 +399,9 @@ class TestApp(unittest.TestCase):
             self.assertTrue(self.s.lock.acquire(timeout=12))
             self.s.lock.release()
         self.assertFalse(demo["target"]["in_workspace"])
+        self.assertEqual(demo["execution_mode"], "mujoco")
+        self.assertEqual(demo["target"]["sim_source"], "virtual_table")
+        self.assertEqual(self.s.arm.log, [])
         self.assertEqual(demo["target"]["arm_xy_mm"], [54.7,174.4])
         np.testing.assert_allclose(demo["target"]["sim_goal_mm"], [285.28,57.33], atol=.01)
         self.assertEqual(self.s.status, "done", self.s.last)
@@ -340,6 +411,16 @@ class TestApp(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("消失", result["last"]["error"])
         self.assertEqual(self.client.get("/api/simulation/frame").status_code, 404)
+
+    def test_target_moves_during_plan_refuses_execution(self):
+        item = self.fake_yolo_results()
+        shifted = self.fake_yolo_results()
+        shifted["objects"][1]["center"] = [500, 400]
+        result = self.simulate_command([item, shifted])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("移动", result["last"]["error"])
+        self.assertIn("目标已消失", result["last"]["execution"])
+        self.assertFalse(self.s.lock.locked())
 
     def test_simulation_stop(self):
         self.client.post("/api/stop")
@@ -355,8 +436,97 @@ class TestApp(unittest.TestCase):
         self.assertEqual(self.s.arm.log, [])
         self.assertFalse(self.s.lock.locked())
 
-    def test_empty_table_short_circuits(self):
-        self.s.vlm = lambda *a: self.fail("empty detector output must short circuit")
+    def assisted_command(self, simulate=False):
+        self.s.vlm = lambda *a: json.dumps({"steps": [], "candidate": {
+            "name": "红方块", "bbox": [625, 208, 735, 417], "action": "point"}})
+        return self.client.post("/api/command", json=dict(
+            text="指一下红方块", simulate=simulate, virtual_table=simulate)).json()
+
+    def test_spoken_delivery_order(self):
+        from itertools import permutations
+        for order in permutations(["手机", "耳机", "东鹏特饮", "白色鼠标", "农夫山泉"]):
+            a,b,c,d,e = order
+            text = f"先拿我的{a}在拿我的{b}在把{c}的给我，再把{d}的给我，最后再把{e}的给我。"
+            self.assertEqual(appmod.dialogue.delivery_sequence(text), list(order))
+
+    def test_ordered_deliveries(self):
+        names = ["东鹏", "手机", "耳机", "农夫山泉", "鼠标"]
+        text = "我先要拿东鹏，再拿手机，再拿耳机，再拿农夫山泉，再拿鼠标"
+        self.assertEqual(appmod.dialogue.delivery_sequence(text), names)
+        self.assertFalse(appmod.dialogue.delivery_sequence("不要先拿手机再拿耳机"))
+        found = self.fake_yolo_results()
+        obj = found["object_map"][1]
+        found["object_map"] = {i:obj for i in range(1,6)}
+        found["objects"] = [dict(track_id=i,name=n,center=[80*i+60,160],score=.9,box=[0,0,10,10])
+                            for i,n in enumerate(names,1)]
+        seen = []
+        def plan_one(system, user, image):
+            if image is None:
+                return json.dumps({"items":names})
+            seen.append(user.split("本轮：")[-1])
+            return json.dumps({"steps":[{"skill":"pick","target":len(seen)},{"skill":"handover"}]})
+        self.s.vlm = plan_one
+        from hackflow.simulation import simulate
+        def replay(xy, steps, cfg, safety, report, **kw):
+            return simulate(xy, steps, cfg, safety, lambda *_: None, **kw)
+        with patch.object(appmod,"local_detections",return_value=found), patch(
+                "hackflow.simulation.simulate", side_effect=replay) as sim:
+            self.client.post("/api/command",json=dict(text=text,simulate=True,virtual_table=True))
+            self.assertTrue(self.s.lock.acquire(timeout=10))
+            self.s.lock.release()
+            self.assertEqual(self.s.status,"done",self.s.last)
+            self.assertEqual(sim.call_count,5)
+            self.assertEqual([x["name"] for x in self.s.queue["completed"]], names)
+            self.assertTrue(all(name in prompt for name,prompt in zip(names,seen)))
+
+    def test_queue_stops_after_first_on_cancel_or_missing_target(self):
+        for cancel in (True, False):
+            replies = iter([{"steps":[{"skill":"pick","target":1},{"skill":"handover"}]},
+                            {"steps":[], "say":"找不到手机"}])
+            self.s.vlm = lambda *a: json.dumps({"items":["东鹏","手机","耳机"]} if a[2] is None else next(replies))
+            def replay(xy, *args, **kwargs):
+                if cancel:
+                    self.client.post("/api/cancel")
+                return list(xy)
+            with patch.object(appmod,"local_detections",return_value=self.fake_yolo_results()), patch(
+                    "hackflow.simulation.simulate", side_effect=replay) as sim:
+                self.client.post("/api/command",json=dict(text="先拿东鹏再拿手机再拿耳机",
+                                                          simulate=True,virtual_table=True))
+                self.assertTrue(self.s.lock.acquire(timeout=10))
+                self.s.lock.release()
+                self.assertEqual(sim.call_count,1)
+                self.assertEqual(self.s.status,"cancelled" if cancel else "failed")
+                self.assertEqual(len(self.s.queue["completed"]),0 if cancel else 1)
+
+    def test_assisted_point(self):
+        self.cam.loaded = True
+        with patch("hackflow.local_detect.recognize", side_effect=lambda *_: {"objects": []}):
+            result = self.assisted_command(True)
+            self.assertEqual(result["mode"], "gpt", result)
+            self.assertTrue(self.s.lock.acquire(timeout=12))
+            self.s.lock.release()
+            self.assertEqual(self.s.status, "done", self.s.last)
+            self.assertEqual(result["target"]["center_px"], [435, 150])
+            self.assertEqual(self.s.arm.log, [])
+
+    def test_assisted_movement_and_conflict(self):
+        self.cam.loaded = True
+        def detect(*_):
+            return {"objects": [dict(name="鼠标", score=.9, box=[110,260,190,340], center=[150,300])]}
+        with patch("hackflow.local_detect.recognize", side_effect=detect):
+            result = self.assisted_command()
+            self.assertEqual(result["target_id"], 2, result)
+            self.cam.loaded = False
+            fresh = appmod.local_detections(self.s, self.cam.read())
+            self.assertNotIn(2, fresh["object_map"])
+            self.assertEqual(self.assisted_command()["steps"], [])
+        self.cam.loaded = True
+        with patch("hackflow.local_detect.recognize", return_value={"objects": [
+                dict(name="手机",score=.9,box=[400,100,470,200],center=[435,150])]}):
+            self.assertEqual(self.assisted_command()["steps"], [])
+
+    def test_empty_table_without_candidate_stays_idle(self):
+        self.s.vlm = lambda *a: json.dumps({"steps": []})
         with patch.object(appmod,"local_detections",return_value={"objects":[],"object_map":{},"annotated":self.cam.cur}):
             r = self.client.post("/api/command", json={"text": "帮我拿水"})
         self.assertEqual(r.json()["steps"], [])

@@ -11,9 +11,9 @@ MAX_STEPS = 4
 # vlm_fn(system, user_text, jpeg_bytes) -> raw model text
 VlmFn = Callable[[str, str, bytes], str]
 
-SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔和乏味的“好的/这是”。用自然中文，一句话以内，先正面回答用户，再加一句短促挖苦。
+SYSTEM = """你是桌面机械臂助手。用简短自然的中文回复，礼貌直接，不挖苦用户。只说明计划或需要确认的地方，不声称已执行。
 图片里的物体用方框和 #数字 标出。根据瓶身文字和商标区分同类饮料，无法确定就询问用户，不要猜编号。根据用户指令，只输出一个 JSON，不要其他文字：
-{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句吐槽或回应", "steps": [{{"skill": "...", ...}}]}}
+{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句自然的回应", "steps": [{{"skill": "...", ...}}]}}
 
 可用技能：
 - pick: {{"skill":"pick","target":编号,"height_mm":物体大致高度(可选)}}
@@ -22,7 +22,12 @@ SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵�
 - point: {{"skill":"point","target":编号}}  只指向不抓
 - wait: {{"skill":"wait","seconds":秒}}
 规则：pick 之后必须紧跟 place 或 handover；最多 {max_steps} 步；
+独立复核本轮原话。否定、假设、引用、反问或只要建议时必须返回空 steps。每轮独立判断本轮请求，之前的聊天或拒绝不限制本轮。“夹给我”“夹过来”表示 pick 后 handover。
 target 只能用图中出现的编号；没有合适的物体就 steps 留空并在 say 里说明。
+仅当本轮明确要求动作且唯一目标清晰可见但没有编号（包括整图无编号），steps 留空并在最外层增加 candidate 字段：
+"candidate": {{"name":"具体物体名称","bbox":[左,上,右,下],"action":"point或handover或trash"}}
+bbox 按整图左上角为原点，横纵分别归一化到0..1000，紧贴该物体。只指向用point，递给用户用handover，扔垃圾用trash。
+禁止借用其他物体编号。目标不明确、不可见、其他动作、否定、假设、引用、问答时禁止输出candidate。
 用户只是提问、询问物品名称/品牌/外观或闲聊时，必须只回答，steps 留空，绝不因此移动机械臂。"""
 
 
@@ -35,6 +40,7 @@ class Plan:
     say: str
     steps: list[dict]
     focus: str = ""
+    candidate: FallbackTarget | None = None
 
 
 def parse(raw: str) -> dict:
@@ -74,7 +80,14 @@ def validate(obj: dict, ids: set[int], zones: set[str]) -> Plan:
             if nxt not in ("place", "handover"):
                 raise PlanError(f"step {i}: pick must be followed by place or handover")
     focus = obj.get("focus", "")
-    return Plan(say, steps, focus if isinstance(focus, str) else "")
+    candidate = obj.get("candidate")
+    if candidate is not None:
+        if steps or not isinstance(candidate, dict):
+            raise PlanError("candidate requires empty steps")
+        candidate = validate_fallback(candidate)
+        if candidate.action == "none" or not candidate.name.strip():
+            raise PlanError("missing candidate action or name")
+    return Plan(say, steps, focus if isinstance(focus, str) else "", candidate)
 
 
 def make_plan(vlm: VlmFn, jpeg: bytes, instruction: str, ids: set[int], zones: set[str]) -> Plan:
@@ -98,9 +111,9 @@ def make_plan(vlm: VlmFn, jpeg: bytes, instruction: str, ids: set[int], zones: s
 # subtraction, so this is a fallback, not the primary path.
 # ---------------------------------------------------------------------------
 
-FALLBACK_SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔，用自然中文，一句话以内，先直接回应，再加一句短促挖苦。
+FALLBACK_SYSTEM = """你是桌面机械臂助手。用简短自然的中文回复，礼貌直接，不挖苦用户。只说明计划或需要确认的地方，不声称已执行。
 这张图没有预先编号。根据用户指令回答或找到目标，只输出一个 JSON，不要其他文字：
-{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句吐槽或回应", "name": "目标物体名(没有目标则填空字符串)",
+{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句自然的回应", "name": "目标物体名(没有目标则填空字符串)",
   "bbox": [x_min, y_min, x_max, y_max], "height_mm": 物体大致高度整数,
   "action": "handover|trash|point|none"}}
 bbox 使用 0..1000 归一化坐标（左上原点），必须紧贴物体外沿。
@@ -134,7 +147,7 @@ def validate_fallback(obj: dict) -> FallbackTarget:
     if action == "none":
         return FallbackTarget(say, "", None, None, "none")
     if (not isinstance(bbox, list) or len(bbox) != 4
-            or not all(isinstance(v, (int, float)) for v in bbox)):
+            or not all(type(v) in (int, float) for v in bbox)):
         raise PlanError("'bbox' must be [x_min, y_min, x_max, y_max] numbers")
     x0, y0, x1, y1 = (float(v) for v in bbox)
     if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
@@ -145,11 +158,11 @@ def validate_fallback(obj: dict) -> FallbackTarget:
                           float(height) if height is not None else None, action)
 
 
-def fallback_to_plan(t: FallbackTarget) -> Plan:
-    """Convert a validated fallback target to a normal Plan with synthetic id 1."""
+def fallback_to_plan(t: FallbackTarget, target_id: int = 1) -> Plan:
+    """Convert a validated fallback target to a normal Plan with a locally assigned ID."""
     if t.action == "none" or t.bbox_norm is None:
         return Plan(t.say, [])
-    pick_step: dict = {"skill": "pick", "target": 1}
+    pick_step: dict = {"skill": "pick", "target": target_id}
     if t.height_mm is not None:
         pick_step["height_mm"] = t.height_mm
     if t.action == "handover":
@@ -157,7 +170,7 @@ def fallback_to_plan(t: FallbackTarget) -> Plan:
     elif t.action == "trash":
         steps = [pick_step, {"skill": "place", "zone": "trash"}]
     else:  # point
-        steps = [{"skill": "point", "target": 1}]
+        steps = [{"skill": "point", "target": target_id}]
     return Plan(t.say, steps)
 
 

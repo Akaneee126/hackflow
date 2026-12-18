@@ -88,9 +88,8 @@ def decode(raw, shape, threshold):
     return sorted(results, key=lambda r: r["center"][0])
 
 
-def recognize(frame, threshold=.35):
+def _infer(frame, threshold):
     global _net
-    start = time.perf_counter()
     h, w = frame.shape[:2]
     scale = 640 / max(h, w)
     image = np.full((640, 640, 3), 114, dtype=np.uint8)
@@ -104,5 +103,28 @@ def recognize(frame, threshold=.35):
             _net = cv2.dnn.readNetFromONNX(str(MODEL))
         _net.setInput(cv2.dnn.blobFromImage(image, swapRB=True))
         raw = _net.forward()[0]
-    return dict(objects=decode(raw, frame.shape, threshold), brightness=round(brightness),
+    return decode(raw, frame.shape, threshold), round(brightness)
+
+
+def recognize(frame, threshold=.35):
+    start = time.perf_counter()
+    objects, brightness = _infer(frame, threshold)
+    # The full-frame resize often loses phone details behind foreground objects.
+    # Zoom into the central workspace before assigning IDs in original pixels.
+    h, w = frame.shape[:2]
+    side = min(h, w) * 2 // 3
+    if side and not any(o["name"] == "手机" for o in objects):
+        x, y = (w - side) // 2, (h - side) // 6
+        extra, _ = _infer(frame[y:y+side, x:x+side], threshold)
+        for obj in extra:
+            if obj["name"] != "手机":
+                continue
+            a, b, c, d = obj["box"]
+            if min(a, b, side-1-c, side-1-d) <= 1:
+                continue
+            box = [a+x, b+y, c+x, d+y]
+            cx, cy = obj["center"]
+            objects.append(dict(obj, box=box, center=[cx+x, cy+y]))
+        objects.sort(key=lambda o: o["center"][0])
+    return dict(objects=objects, brightness=brightness,
                 ms=round(1000*(time.perf_counter()-start)))

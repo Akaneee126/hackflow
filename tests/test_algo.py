@@ -145,7 +145,8 @@ class TestCalEndpoints(unittest.TestCase):
         r = self.client.delete("/api/cal/points").json()
         self.assertEqual(r["count"], 0)
 
-    def test_live_yolo_plan_without_reference_does_not_execute_fake_arm(self):
+    @patch.object(appmod.dialogue, "classify", return_value="action")
+    def test_live_yolo_plan_without_reference_does_not_execute_fake_arm(self, classifier):
         self.cam.loaded = True
         reply = json.dumps({"say": "左边那个，拿走。", "steps": [
             {"skill":"pick","target":1,"height_mm":40},

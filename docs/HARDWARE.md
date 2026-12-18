@@ -142,7 +142,7 @@ DEP 现有：`RS05User Manual260713.pdf`、灵足产品资料包（CAN2.0 与 CA
 - [ ] **夹爪机构设计**：RS05 旋转输出转平行夹爪（连杆/丝杆二选一，行程先做 0–60mm 可调，机械限位必备）；夹持力靠 MIT 力矩上限整定（5–10N 量级），不要用位置硬顶。
 - [ ] 结构件辅材：热熔铜螺母、轴承、M3/M4 螺丝包、铝板（基座/肩支架）、CF 打印线材（PETG-CF/PLA-CF）。
 
-软件侧已就绪（不依赖以上任何一件）：`kinematics.py` 四轴 FK/IK、`mcu_protocol.py` 串口协议、`im6014_protocol.py` IM6014 协议、`arm.py` 的 `SerialMcuArm`/`Im6014Yaw`/`HybridJointArm`/`CartesianArm`、`HACKFLOW_ARM=mcu` 接入与未标定拦截，46 项测试通过。RS05 的 SocketCAN 直驱实现待写（等 CANHUB 在 NUC 上枚举出 can0-3 通道）。
+软件侧已就绪（不依赖以上任何一件）：`kinematics.py` 四轴 FK/IK、`mcu_protocol.py` 串口协议、`im6014_protocol.py` IM6014 协议、`arm.py` 的 `SerialMcuArm`/`Im6014Yaw`/`HybridJointArm`/`CartesianArm`。网页只支持计划预览和 MuJoCo 仿真，设置 `HACKFLOW_ARM=mcu` 也不会打开电机串口。真机驱动保留在独立模块中。后续真机接入须从实时观测和实测标定重新计算目标，禁止接收网页返回的坐标、仿真目标或仿真关节姿态。RS05 的 SocketCAN 直驱实现待写（等 CANHUB 在 NUC 上枚举出 can0-3 通道）。
 
 ## 7. 风险清单
 

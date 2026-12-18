@@ -116,12 +116,13 @@
     <details><summary id="memoryState">本页对话 · 暂无记录</summary>
       <div id="turns" style="white-space:pre-wrap;overflow:auto;max-height:190px;line-height:1.7"></div>
     </details>
-    <label><input id="simulate" type="checkbox" style="width:auto"> 在 MuJoCo 中执行 · 简化四轴臂</label>
+    <label><input id="simulate" type="checkbox" style="width:auto"> 在 MuJoCo 中执行 · A6 四轴机械臂 · 原始 CAD</label>
+    <div class="hint">真机控制已禁用 · 取消勾选后仅生成计划</div>
     <div id="desktopTools" hidden>
       <label style="display:block;margin-bottom:8px">仿真坐标
         <select id="simSpace">
           <option value="demo">虚拟桌面演示 · 按画面比例映射</option>
-          <option value="cal">标定坐标验证 · 保留原始位置</option>
+          <option value="cal">相机映射验证 · 仅仿真</option>
         </select>
       </label>
       <button class="ghost" id="openViewer">打开预览</button>
@@ -130,6 +131,7 @@
     <div class="say" id="say"></div>
     <section style="background:#eff6ff;border-radius:12px;padding:12px">
       <strong id="execution" role="status">等待指令</strong>
+      <div id="queueInfo" role="status" style="line-height:1.8"></div>
       <div id="targetInfo" style="white-space:pre-line;line-height:1.8;font-size:14px"></div>
       <img id="simFrame" alt="MuJoCo 仿真" style="display:none;cursor:default">
       <div id="steps" class="hint"></div>
@@ -197,7 +199,7 @@ async function loadFrame() {
     if (!response.ok) throw Error(data.detail);
     summary=[`识别到 ${data.objects.length} 件 · 推理 ${data.ms} ms · 亮度 ${data.brightness}/255`+
       (data.brightness<55?' · 画面偏暗，识别已自动提亮':''),
-      ...data.objects.map(o=>`${o.selected?"✓ ":""}#${o.track_id}  ${o.name}  ${Math.round(o.score*100)}%   中心 (${o.center.join(', ')}) px`)].join('\n');
+      ...data.objects.map(o=>`${o.selected?"✓ ":""}#${o.track_id}  ${o.name}  ${o.source==="gpt"?"GPT 辅助 · 图像匹配 ":""}${Math.round(o.score*100)}%   中心 (${o.center.join(', ')}) px`)].join('\n');
     img.src='data:image/jpeg;base64,'+data.frame;
   } catch(e) {
     localResult.textContent=e.message;
@@ -687,6 +689,9 @@ async function poll() {
   document.getElementById('badge').textContent =
     `状态: ${s.status} | 参考帧: ${s.has_ref ? '已拍' : '未拍'} | 标定: ${s.calibrated ? '已标定' : '占位(不可抓取)'}` +
     (s.capture_paused ? ' | 采集已暂停' : '') + (s.stopped ? ' | 已急停' : '');
+  const q=s.queue;
+  byId('queueInfo').textContent=q ? `已完成 ${q.completed.length}/${q.items.length} · `+
+    q.items.map((name,i)=>i<q.completed.length?'✓ '+name:i===q.index?'【'+name+'】':name).join(' → ') : '';
   const planSteps=s.last.steps || [];
   const target=s.last.target;
   const names={pick:'抓取',place:'放置',point:'指向',handover:'递送',wait:'等待',trash:'垃圾区',tray:'托盘'};
@@ -698,19 +703,21 @@ async function poll() {
     names[v.skill]+(v.target?' #'+v.target:v.zone?' '+names[v.zone]:'')).join(' → ');
   const xy=arr=>arr.map(x=>x.toFixed(1)).join(', ');
   document.getElementById('targetInfo').textContent = target ? [
-    `#${target.id} ${target.name} · ${Math.round(target.score*100)}% · 中心 (${target.center_px.join(', ')}) px`,
+    `#${target.id} ${target.name} · ${target.source==="gpt"?"GPT 辅助 · 图像匹配 ":""}${Math.round(target.score*100)}% · 中心 (${target.center_px.join(', ')}) px`,
     s.calibrated ? target.coordinate_status : '占位映射 · 仅供仿真',
     `平面 XY (${xy(target.plane_xy_mm)}) mm`,
-    `原始目标 XY (${xy(target.arm_xy_mm)}) · Z ${target.z_mm} mm · ${target.in_workspace?'工作空间内':'超出工作空间'}`,
-    target.virtual_table ? `虚拟桌面 XY (${xy(target.sim_goal_mm)}) mm · 仅供演示` : '',
+    `相机映射 XY (${xy(target.arm_xy_mm)}) · Z ${target.z_mm} mm · ${target.in_workspace?'工作空间内':'超出工作空间'}`,
+    target.sim_goal_mm ? `仿真目标 XY (${xy(target.sim_goal_mm)}) mm · ${({virtual_table:'虚拟桌面',calibration:'标定映射',placeholder:'占位映射'})[target.sim_source] || '仅仿真'}` : '',
     ...(s.last.neighbors?.length ? [`红色目标 #${target.id} · 蓝色避让 ${s.last.neighbors.map(o=>'#'+o.id).join('、')}`] : []),
     s.last.sim_xy_mm ? `仿真相机 XY (${xy(s.last.sim_xy_mm)}) mm` : ''
   ].join('\n') : '';
   const sim=document.getElementById('simFrame');
-  sim.style.display=s.last.frame_id?'block':'none';
-  if(s.last.frame_id && sim.dataset.frame!==s.last.frame_id){
-    sim.dataset.frame=s.last.frame_id;
-    sim.src='/api/simulation/frame?v='+s.last.frame_id;
+  const frame=s.last.frame_id || (simToggle.checked ? 'preview' : '');
+  sim.style.display=frame?'block':'none';
+  if(frame && sim.dataset.frame!==frame){
+    sim.dataset.frame=frame;
+    sim.src=frame==='preview'?'/api/simulation/preview':'/api/simulation/frame?v='+frame;
+    sim.alt=frame==='preview'?'A6 CAD 待机预览':'A6 CAD 仿真任务';
   }
   document.getElementById('log').textContent = (s.arm_log || []).map(x => x.join(' ')).join('\n');
 }

@@ -5,6 +5,7 @@ Run: python -m hackflow.app   (env HACKFLOW_CAMERA overrides the camera spec in 
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import json
 import os
 import threading
@@ -20,7 +21,8 @@ import subprocess
 import sys
 import time
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict, StrictBool
 from dotenv import load_dotenv
 
 from . import calibration as cal_mod
@@ -74,6 +76,8 @@ class State:
         self.stats = None
         from .local_detect import TrackManager
         self.local_tracks = TrackManager()
+        self.queue = None
+        self.proposal = None
         self.local_confidence = 55
         self.vision_lock = threading.Lock()
         self.cancel = threading.Event()
@@ -92,22 +96,10 @@ class State:
         self.cal_points: list[dict] = []  # collected calibration point pairs
         self.chess_preview = None
         self.chess_stage = ""
-        # HACKFLOW_ARM=mcu switches from FakeArm to the H7 motion controller over serial.
-        self.real_arm = os.environ.get("HACKFLOW_ARM") == "mcu"
-        if self.real_arm:
-            from .arm import CartesianArm, SerialMcuArm, open_serial_transport
-            from .kinematics import ArmGeometry
-            a = CFG["arm"]
-            geom = ArmGeometry(a["link1_mm"], a["link2_mm"], a["tool_mm"], a["base_height_mm"])
-            driver: object = CartesianArm(
-                SerialMcuArm(open_serial_transport(a["mcu_port"], a.get("mcu_baud", 115200))), geom)
-            self.arm_log: list = []
-            self.arm = driver
-        else:
-            driver = FakeArm()
-            self.arm_log = driver.log  # type: ignore[attr-defined]
-            self.arm = driver
-        self.skills = Skills(SafeArm(driver, self.safety), self.cal, CFG)
+        # The web process never owns a motor transport, even with a legacy MCU environment.
+        self.arm = FakeArm()
+        self.arm_log = self.arm.log
+        self.skills = Skills(SafeArm(self.arm, self.safety), self.cal, CFG)
         self.vlm = None
 
     def trace(self, message):
@@ -142,29 +134,41 @@ def jpeg(img: np.ndarray, q: int = 85) -> bytes:
     return buf.tobytes()
 
 
+def detection_object(item, img):
+    x1,y1,x2,y2 = item["box"]
+    tid = item["track_id"]
+    contour=np.array([[[x1,y1]],[[x2,y1]],[[x2,y2]],[[x1,y2]]],dtype=np.int32)
+    rect=cv2.minAreaRect(contour)
+    pixel_center=tuple(map(float,item["center"]))
+    fill=np.zeros(img.shape[:2],np.uint8)
+    cv2.drawContours(fill,[contour],-1,255,-1)
+    color=tuple(cv2.mean(img,mask=fill)[:3])
+    return perception.Obj(tid,pixel_center,rect,float((x2-x1)*(y2-y1)),color,contour)
+
+
 def local_detections(s: State, img: np.ndarray, confidence: int | None = None):
     """One shared YOLOX path for live preview and instruction planning."""
     from . import local_detect
     threshold = confidence or s.local_confidence
     result = local_detect.recognize(img, threshold / 100)
     tracked = s.local_tracks.update(result["objects"])
+    proposal = s.proposal
+    if proposal is not None and s.last.get("target_id") == proposal.track_id:
+        match = proposal.match(img, tracked)
+        if match:
+            tracked.append(match)
     objs = {}
     annotated = img.copy()
     for item in tracked:
         x1,y1,x2,y2=item["box"]
         tid=item["track_id"]
-        contour=np.array([[[x1,y1]],[[x2,y1]],[[x2,y2]],[[x1,y2]]],dtype=np.int32)
-        rect=cv2.minAreaRect(contour)
-        pixel_center=tuple(map(float,item["center"]))
-        fill=np.zeros(img.shape[:2],np.uint8)
-        cv2.drawContours(fill,[contour],-1,255,-1)
-        color=tuple(cv2.mean(img,mask=fill)[:3])
-        objs[tid]=perception.Obj(tid,pixel_center,rect,float((x2-x1)*(y2-y1)),color,contour)
+        objs[tid] = detection_object(item, img)
         selected=s.last.get("target_id") == tid
         ink=(0,255,0) if selected else (50,230,255)
         cv2.rectangle(annotated,(x1,y1),(x2,y2),ink,4 if selected else 2)
         cv2.drawMarker(annotated,item["center"],ink,cv2.MARKER_CROSS,22,3)
-        label=f"#{tid}  {item['score']:.0%}"
+        prefix = "GPT " if item.get("source") == "gpt" else ""
+        label=f"{prefix}#{tid}  {item['score']:.0%}"
         pos=(x1+4,max(30,y1-6))
         for col,thickness in [((0,0,0),6),(ink,2)]:
             cv2.putText(annotated,label,pos,cv2.FONT_HERSHEY_SIMPLEX,.8,col,thickness)
@@ -176,14 +180,20 @@ def local_detections(s: State, img: np.ndarray, confidence: int | None = None):
 
 
 class Command(BaseModel):
-    simulate: bool = False
-    virtual_table: bool = False
+    model_config = ConfigDict(extra="forbid")
+    simulate: StrictBool = False
+    virtual_table: StrictBool = False
     text: str
     session: str = ""
 
 
-def is_visual_question(text: str) -> bool:
-    return dialogue.intent(text) == "visual_question"
+@dataclass(frozen=True)
+class SimulationTarget:
+    track_id: int
+    name: str
+    center_px: tuple[int, int]
+    xy_mm: tuple[float, float]
+    virtual_table: bool
 
 
 def synthetic_obj(t: plan.FallbackTarget, shape) -> perception.Obj:
@@ -196,23 +206,6 @@ def synthetic_obj(t: plan.FallbackTarget, shape) -> perception.Obj:
     contour = np.array([[[px0, py0]], [[px1, py0]], [[px1, py1]], [[px0, py1]]], np.int32)
     return perception.Obj(1, (cx, cy), ((cx, cy), (px1 - px0, py1 - py0), 0.0),
                           float((px1 - px0) * (py1 - py0)), (0, 0, 0), contour)
-
-
-def make_verifier(s: "State"):
-    """Real-arm only: after pick, confirm the object left its old spot.
-
-    Returns None for FakeArm runs (objects never move there, so verification
-    would always 'fail' and trigger a pointless retry).
-    """
-    if not s.real_arm or s.ref is None:
-        return None
-
-    def verify(obj: perception.Obj) -> bool:
-        cur = read_camera(s)
-        objs = s.detection.detect(s.ref, cur)
-        return all((o.center[0] - obj.center[0]) ** 2 + (o.center[1] - obj.center[1]) ** 2 > 40 ** 2
-                   for o in objs)
-    return verify
 
 
 @app.get("/")
@@ -626,7 +619,8 @@ def run_board(p: BoardSize):
 @app.get("/api/state")
 def get_state():
     s = state()
-    return {"status": s.status, "camera": s.camera_spec, "has_ref": s.ref is not None, "calibrated": s.calibrated,
+    return {"queue": s.queue, "execution_modes": ["preview", "mujoco"], "hardware_enabled": False,
+            "status": s.status, "camera": s.camera_spec, "has_ref": s.ref is not None, "calibrated": s.calibrated,
             "camera_error": s.camera_error, "camera_clients": len(s.clients),
             "capture_paused": s.capture_paused, "detection": s.detection, "stats": s.stats,
             "stopped": Path(CFG["stop_file"]).exists(), "last": s.last, "arm_log": s.arm_log[-12:]}
@@ -673,41 +667,55 @@ def command(cmd: Command):
     text = cmd.text.strip()
     if not text or len(text) > 500 or len(cmd.session) > 128:
         raise HTTPException(400, "请输入 1 到 500 个字符")
-    mode = dialogue.intent(text)
+    mode = dialogue.local_control(text)
     if mode == "stop":
         stop()
         return {"mode": mode, "say": "已急停。", "steps": []}
     if mode == "cancel":
         return cancel_task()
-    if mode == "action" and s.real_arm and not s.calibrated:
-        # Never move a real arm on the placeholder homography (see HANDOFF.md §7).
-        raise HTTPException(400, "real arm enabled but no calibration file: refusing to move")
+    if cmd.virtual_table and not cmd.simulate:
+        raise HTTPException(400, "虚拟桌面仅可用于 MuJoCo 仿真")
     if not s.lock.acquire(blocking=False):
         raise HTTPException(409, "任务正在进行，可说“取消任务”")
     handed_off = False  # once the worker thread owns the lock, it releases it
     try:
         if cmd.simulate:
             s.trace("收到仿真请求 · 等待识别与规划")
+        s.queue = None
         s.cancel.clear()
         s.last = {}
+        s.proposal = None
         s.sim_frame = None
         s.status = "planning"
         s.sessions = {k:v for k,v in s.sessions.items() if time.monotonic()-v.updated < 600}
         if len(s.sessions) >= 32 and cmd.session not in s.sessions:
             s.sessions.pop(min(s.sessions, key=lambda k:s.sessions[k].updated))
         memory = s.sessions.setdefault(cmd.session, dialogue.Conversation())
-        prompt = memory.prompt(text)
+        mode = "routing"
+        vlm = s.get_vlm()
+        deadline = time.monotonic() + 35
+        mode = dialogue.call(lambda: dialogue.classify(vlm, text, memory), s.cancel, timeout=12)
+        if mode in ("clarify", "cancel"):
+            say = "请说清楚想让我对哪件物品做什么。" if mode == "clarify" else "本轮不执行动作。"
+            s.last = {"say": say, "mode": mode, "steps": []}
+            s.status = "idle"
+            return s.last
+        prompt = memory.prompt(text, mode)
         if mode != "chat" and (s.cam is None or s.capture_paused):
             raise HTTPException(409, "相机不可用，请开始采集")
         if mode != "action":
             visual = mode == "visual_question"
             image = jpeg(read_camera(s)) if visual else None
-            system = ("你是机灵毒舌的桌面机械臂管家。简短回答，绝不触发动作，不宣称已执行。"
+            system = ("你是桌面机械臂助手，语气自然友好，不挖苦用户。简短回答，绝不触发动作，不宣称已执行。"
                       "只返回 JSON，say 是中文回答，focus 是唯一选中或推荐的物体名称（含品牌，不写编号），"
                       "列举多个物体、看不清或无明确对象时 focus 为空字符串。")
-            system += "用户只是在询问图片，请根据当前画面回答。" if visual else "用户正在聊天。"
-            vlm = s.get_vlm()
-            answer = dialogue.call(lambda: vlm(system, prompt, image), s.cancel)
+            system += ("用户只是在询问图片，请根据当前画面回答。items 是当前画面中可确认的物品名称数组，"
+                       "饮料用瓶身品牌和品名，分别列出。用户描述需求或询问拿什么时，"
+                       "从当前可见的物品中选最匹配的一件，在 say 中直接点名并简述理由，focus 填对应名称。"
+                       "不要只回答笼统品类。仅说物品名称时确认是否需要递送。"
+                       if visual else "本轮为聊天。不要声称系统处于固定聊天模式或不能执行动作。")
+            answer = dialogue.call(lambda: vlm(system, prompt, image), s.cancel,
+                                   timeout=deadline-time.monotonic())
             try:
                 reply = plan.parse(answer)
             except plan.PlanError:
@@ -716,79 +724,43 @@ def command(cmd: Command):
             if not isinstance(say, str) or not say.strip():
                 raise ValueError("回答为空")
             focus = reply.get("focus", "")
+            if visual:
+                items = reply.get("items")
+                if isinstance(items, list):
+                    memory.items = [v.strip()[:60] for v in items[:16] if isinstance(v, str) and v.strip()]
             memory.remember(text, say, focus if visual and isinstance(focus,str) else None)
             s.last = {"say": say, "steps": [], "mode": mode, "focus": memory.focus}
             s.status = "idle"
             return s.last
-        if dialogue.REFERENCE.search(text) and not memory.focus:
-            s.last = {"say": "你指的是哪一件？请说出名称或编号。", "mode":"clarify", "steps":[]}
-            s.status = "idle"
+        kind = dialogue.batch_kind(text)
+        if kind:
+            image = jpeg(read_camera(s)) if kind == "visible" else None
+            try:
+                items = dialogue.call(lambda: dialogue.batch_items(vlm, text, image), s.cancel,
+                                      timeout=deadline-time.monotonic())
+            except ValueError:
+                items = []
+            if not items:
+                s.status = "idle"
+                s.last = {"mode": "clarify", "say": "我没能确认完整的递送清单，请再说一遍物品名称。", "steps": []}
+                return s.last
+            s.queue = {"items": items, "completed": [], "index": 0}
+            s.last = {"say": dialogue.announce(items, cmd.simulate), "steps": [], "mode": "queue",
+                      "execution": "等待逐件定位" if cmd.simulate else "仅预览递送顺序，未执行动作"}
+            if not cmd.simulate:
+                s.status = "plan_ready"
+                return s.last
+            response = dict(s.last, queue=s.queue)
+            threading.Thread(target=run_queue, args=(s, cmd, memory, vlm, items), daemon=True).start()
+            handed_off = True
+            return response
+        goal = prepare_action(s, cmd, memory, vlm, text, prompt, deadline)
+        if goal is None:
             return s.last
-        # Planning consumes the same live YOLOX detections and persistent IDs shown
-        # in the preview. The empty-table diff remains available as a diagnostic view.
-        try:
-            with s.vision_lock:
-                found = local_detections(s, read_camera(s))
-            objs = found["object_map"]
-            annotated = found["annotated"]
-        except Exception as e:
-            s.status = "idle"
-            s.last = {"say": "实时物体识别暂不可用，先不执行动作。", "steps": [],
-                      "error": f"{type(e).__name__}: {e}", "mode": "yolo"}
-            return s.last
-        if not objs:
-            s.status = "idle"
-            s.last = {"say": "没找到可靠目标，先不动。", "steps": [], "mode": "yolo"}
-            return s.last
-        try:
-            vlm = s.get_vlm()
-            p = dialogue.call(lambda: plan.make_plan(vlm, jpeg(annotated), prompt,
-                              set(objs), set(CFG["drop_zones_mm"])), s.cancel)
-        except plan.PlanError as e:
-            s.status = "idle"
-            s.last = {"say": "我没想明白，先不动。", "steps": [], "error": str(e)}
-            return s.last
-        target_id = next((step.get("target") for step in p.steps
-                          if step.get("skill") in ("pick", "point")), None)
-        target = None
-        if target_id is not None:
-            item = next(o for o in found["objects"] if o["track_id"] == target_id)
-            step = next(v for v in p.steps if v["skill"] in ("pick", "point"))
-            target = describe_target(s, item, objs[target_id], step)
-        if s.cancel.is_set():
-            raise dialogue.Cancelled()
-        memory.remember(text, p.say, p.focus if target else "")
-        s.last = {"focus": memory.focus, "say": p.say, "steps": p.steps, "mode": "yolo",
-                  "target_id": target_id, "target": target,
-                  "execution": "仅生成计划，未执行机械臂动作"}
-        s.status = "plan_ready" if p.steps else "idle"
-        if cmd.simulate and p.steps:
-            reason = "缺少抓取或指向目标"
-            if target:
-                xy = target["arm_xy_mm"]
-                if cmd.virtual_table:
-                    # Project only into the simulated bench, never change arm coordinates.
-                    xy = virtual_xy(target["center_px"], s.frame_shape)
-                target["virtual_table"] = cmd.virtual_table
-                target["sim_goal_mm"] = xy
-                reason = ""
-                for axis, value in zip("xyz", (*xy, target["z_mm"])):
-                    lo, hi = CFG["workspace_mm"][axis]
-                    if not lo <= value <= hi:
-                        reason = f"{axis.upper()}={value:.1f} mm，允许范围 {lo}～{hi} mm"
-                        break
-            if reason:
-                s.status = "failed"
-                s.last["execution"] = f"仿真未启动 · {reason}"
-                s.last["say"] = "这次没动。"+reason
-            else:
-                s.status = "simulating"
-                s.last["execution"] = "规划成功 · 正在复核目标"
-                response = s.last.copy()
-                threading.Thread(target=run_simulation, args=(s, target, p.steps), daemon=True).start()
-                handed_off = True
-                return response
-        return s.last
+        response = s.last.copy()
+        threading.Thread(target=run_simulation, args=(s, goal, s.last["steps"]), daemon=True).start()
+        handed_off = True
+        return response
     except dialogue.Cancelled:
         s.status = "cancelled"
         s.last = {"mode": "cancel", "steps": [], "say": "本轮已取消。", "execution": "任务已取消"}
@@ -807,6 +779,143 @@ def command(cmd: Command):
             if cmd.simulate:
                 s.trace(s.last.get("execution") or "未启动仿真 · 请查看网页规划结果")
             s.lock.release()
+
+
+def prepare_action(s, cmd, memory, vlm, text, prompt, deadline, queued=False):
+    # Planning consumes the same live YOLOX detections and persistent IDs shown
+    # in the preview. The empty-table diff remains available as a diagnostic view.
+    try:
+        with s.vision_lock:
+            original = read_camera(s).copy()
+            found = local_detections(s, original)
+        objs = found["object_map"]
+        annotated = found["annotated"]
+    except Exception as e:
+        s.status = "idle"
+        s.last = {"say": "实时物体识别暂不可用，先不执行动作。", "steps": [],
+                  "error": f"{type(e).__name__}: {e}", "mode": "yolo"}
+        return None
+    try:
+        p = dialogue.call(lambda: plan.make_plan(vlm, jpeg(annotated), prompt,
+                          set(objs), set(CFG["drop_zones_mm"])), s.cancel,
+                          timeout=deadline-time.monotonic())
+    except plan.PlanError as e:
+        s.status = "idle"
+        s.last = {"say": "我没想明白，先不动。", "steps": [], "error": str(e)}
+        return None
+    if p.candidate:
+        from .assisted import Proposal
+        try:
+            with s.vision_lock:
+                tid = max(s.local_tracks.next_id, max(objs, default=0)+1)
+                proposal = Proposal.create(p.candidate, original, tid)
+                if not proposal.match(original, found["objects"]):
+                    raise ValueError("候选框与已有编号冲突")
+                current = read_camera(s)
+                fresh = local_detections(s, current)
+                item = proposal.match(current, fresh["objects"])
+                if not item:
+                    raise ValueError("目标移动、消失或与已有编号冲突")
+                tid = max(tid, s.local_tracks.next_id)
+                proposal.track_id = item["track_id"] = tid
+                s.local_tracks.next_id = tid + 1
+                s.proposal = proposal
+            steps = plan.fallback_to_plan(p.candidate, tid).steps
+            say = f"已定位{item['name']}，临时编号 #{tid}。"
+            p = plan.validate(dict(say=say, steps=steps, focus=p.focus or item["name"]),
+                              {tid}, set(CFG["drop_zones_mm"]))
+            found = {"objects": [item]}
+            objs = {tid: detection_object(item, current)}
+            s.trace(f"GPT 辅助定位 · #{tid} {item['name']} · 图像匹配 {item['score']:.0%}")
+        except ValueError as exc:
+            s.status = "idle"
+            s.last = {"mode": "gpt", "steps": [], "say": f"辅助定位未通过复核，{exc}，请重新摆放目标。"}
+            return None
+    target_id = next((step.get("target") for step in p.steps
+                      if step.get("skill") in ("pick", "point")), None)
+    target = None
+    if target_id is not None:
+        item = next(o for o in found["objects"] if o["track_id"] == target_id)
+        step = next(v for v in p.steps if v["skill"] in ("pick", "point"))
+        target = describe_target(s, item, objs[target_id], step)
+    if s.cancel.is_set():
+        raise dialogue.Cancelled()
+    if queued and [v["skill"] for v in p.steps] != ["pick", "handover"]:
+        s.last = {"say": p.say or "未找到可递送的目标", "steps": []}
+        return None
+    memory.remember(text, p.say, p.focus if target else "")
+    s.last = {"focus": memory.focus, "say": p.say, "steps": p.steps, "mode": "gpt" if s.proposal else "yolo",
+              "execution_mode": "mujoco" if cmd.simulate else "preview",
+              "target_id": target_id, "target": target,
+              "execution": "仅生成计划，未执行机械臂动作"}
+    if not queued:
+        s.status = "plan_ready" if p.steps else "idle"
+    if cmd.simulate and p.steps:
+        reason = "缺少抓取或指向目标"
+        if target:
+            xy = target["arm_xy_mm"]
+            if cmd.virtual_table:
+                # Project only into the simulated bench, never change arm coordinates.
+                xy = virtual_xy(target["center_px"], s.frame_shape)
+            goal = SimulationTarget(target_id, target["name"], tuple(target["center_px"]),
+                                    tuple(xy), cmd.virtual_table)
+            target["virtual_table"] = goal.virtual_table
+            target["sim_goal_mm"] = list(goal.xy_mm)
+            target["sim_source"] = ("virtual_table" if cmd.virtual_table else
+                                    "calibration" if s.calibrated else "placeholder")
+            reason = ""
+            for axis, value in zip("xyz", (*xy, target["z_mm"])):
+                lo, hi = CFG["workspace_mm"][axis]
+                if not lo <= value <= hi:
+                    reason = f"{axis.upper()}={value:.1f} mm，允许范围 {lo}～{hi} mm"
+                    break
+        if reason:
+            s.status = "failed"
+            s.last["execution"] = f"仿真未启动 · {reason}"
+            s.last["say"] = "这次没动。"+reason
+        else:
+            s.status = "simulating"
+            s.last["execution"] = "规划成功 · 正在复核目标"
+            return goal
+    return None
+
+
+def run_queue(s, cmd, memory, vlm, items):
+    completed = []
+    try:
+        for index, name in enumerate(items):
+            s.queue = dict(items=items, index=index, completed=completed.copy())
+            s.status = "planning"
+            s.last = {"say": f"正在定位{name}", "steps": []}
+            s.proposal = None
+            s.sim_frame = None
+            if s.cancel.is_set():
+                raise dialogue.Cancelled()
+            s.safety.check_stop()
+            text = f"请把{name}递给我。"
+            s.trace(f"顺序递送 {index+1}/{len(items)} · {name}")
+            goal = prepare_action(s, cmd, memory, vlm, text, text,
+                                  time.monotonic()+35, queued=True)
+            if goal is None:
+                raise ValueError(s.last.get("execution") or s.last.get("say") or "未能定位")
+            if any(np.linalg.norm(np.subtract(goal.center_px, item["center"])) <= 15 for item in completed):
+                raise ValueError("与已递送目标位置重复，请核对物品")
+            run_simulation(s, goal, s.last["steps"], queued=True)
+            if s.status in ("failed", "halted", "cancelled"):
+                return
+            completed.append(dict(name=name, id=goal.track_id, center=goal.center_px))
+            s.queue = dict(s.queue, completed=completed.copy())
+        s.last = dict(s.last, execution=f"全部 {len(items)} 件已完成仿真递送")
+        s.status = "done"
+    except (dialogue.Cancelled, Stopped):
+        s.status = "halted" if s.safety.stop_file.exists() else "cancelled"
+        s.last = dict(s.last, execution="已急停" if s.status == "halted" else "已取消后续递送")
+    except Exception as exc:
+        s.status = "failed"
+        s.last = dict(s.last, execution=f"递送中止 · {name} · {exc}", error=str(exc))
+    finally:
+        s.trace(s.last.get("execution", "队列结束"))
+        s.lock.release()
 
 
 def virtual_xy(center, shape):
@@ -828,6 +937,7 @@ def describe_target(s, item, obj, step):
     except SafetyError:
         inside = False
     return {"id": item["track_id"], "name": item["name"], "score": item["score"],
+            "source": item.get("source", "yolo"),
             "center_px": item["center"], "box_px": item["box"], "plane_xy_mm": plane,
             "arm_xy_mm": xy, "z_mm": z, "in_workspace": inside,
             "coordinate_status": "已加载标定文件" if s.calibrated else "尚未完成真实工作台标定"}
@@ -896,6 +1006,22 @@ def simulation_events(after: str = ""):
     return events
 
 
+@lru_cache(maxsize=1)
+def cad_preview():
+    import mujoco as mj
+    from .simulation import cad_scene
+
+    arm = cad_scene()
+    with mj.Renderer(arm.model, height=360, width=480) as renderer:
+        renderer.update_scene(arm.data, camera="side")
+        return jpeg(cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR))
+
+
+@app.get("/api/simulation/preview")
+def simulation_preview():
+    return Response(cad_preview(), media_type="image/jpeg")
+
+
 @app.get("/api/simulation/frame")
 def simulation_frame():
     frame = state().sim_frame
@@ -904,7 +1030,7 @@ def simulation_frame():
     return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-def run_simulation(s, target, steps):
+def run_simulation(s, target: SimulationTarget, steps, queued=False):
     import time
     from .simulation import simulate
 
@@ -921,17 +1047,22 @@ def run_simulation(s, target, steps):
         s.safety.check_stop()
         with s.vision_lock:
             fresh = local_detections(s, read_camera(s))["objects"]
-        match = next((o for o in fresh if o["track_id"] == target["id"]), None)
-        if (not match or match["name"] != target["name"] or
-                np.linalg.norm(np.subtract(match["center"], target["center_px"])) > 15):
+        match = next((o for o in fresh if o["track_id"] == target.track_id), None)
+        if (not match or match["name"] != target.name or
+                np.linalg.norm(np.subtract(match["center"], target.center_px)) > 15):
             raise ValueError("目标已消失或移动，请重新规划")
-        s.trace(f"目标 #{target['id']} · 复核通过 · 启动 MuJoCo")
-        xy = target["sim_goal_mm"]
-        mode = "虚拟桌面" if target["virtual_table"] else "标定映射"
+        s.trace(f"目标 #{target.track_id} · 复核通过 · 启动 MuJoCo")
+        xy = target.xy_mm
+        mode = "虚拟桌面" if target.virtual_table else ("标定映射" if s.calibrated else "占位映射")
         neighbors = []
-        if target["virtual_table"]:
+        if target.virtual_table:
             for item in fresh:
-                if item["track_id"] == target["id"] or item["name"] not in ("瓶子", "杯子", "酒杯"):
+                if item["track_id"] == target.track_id or item["name"] not in ("瓶子", "杯子", "酒杯"):
+                    continue
+                # The camera still sees objects already removed from this virtual bench.
+                if queued and any(done["id"] == item["track_id"] and
+                                  np.linalg.norm(np.subtract(done["center"], item["center"])) <= 15
+                                  for done in s.queue["completed"]):
                     continue
                 pos = virtual_xy(item["center"], s.frame_shape)
                 neighbors.append({"id": item["track_id"], "name": item["name"], "xy": pos})
@@ -944,7 +1075,8 @@ def run_simulation(s, target, steps):
         if s.cancel.is_set():
             raise dialogue.Cancelled()
         s.last = dict(s.last, execution="MuJoCo 执行成功", sim_xy_mm=measured)
-        s.status = "done"
+        if not queued:
+            s.status = "done"
     except dialogue.Cancelled:
         s.status = "halted" if s.safety.stop_file.exists() else "cancelled"
         s.last = dict(s.last, execution="已急停" if s.status=="halted" else "仿真任务已取消")
@@ -953,19 +1085,8 @@ def run_simulation(s, target, steps):
         s.status = "halted" if isinstance(exc, Stopped) else "failed"
     finally:
         s.trace(s.last["execution"])
-        s.lock.release()
-
-
-def run_steps(s: State, steps, objs) -> None:
-    try:
-        s.skills.run(steps, objs, verify_pick=make_verifier(s))
-        s.status = "done"
-    except (SafetyError, Stopped) as e:
-        s.status = f"halted: {e}"
-    except Exception as e:  # keep the service alive during a demo
-        s.status = f"error: {e}"
-    finally:
-        s.lock.release()
+        if not queued:
+            s.lock.release()
 
 
 if __name__ == "__main__":

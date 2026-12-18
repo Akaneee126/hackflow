@@ -3,13 +3,11 @@ import ctypes
 import json
 import os
 import time
-from pathlib import Path
 from urllib.request import build_opener, ProxyHandler, Request
 
 import mujoco as mj
 import mujoco.viewer
-from hackflow.kinematics import ArmGeometry, inverse
-from hackflow.simulation import HOME_MM
+from hackflow.simulation import cad_scene
 
 
 def main():
@@ -23,10 +21,8 @@ def main():
         with client.open(req, timeout=2) as response:
             return json.load(response)
 
-    model = mj.MjModel.from_xml_path(str(Path(__file__).resolve().parents[1]/"sim/closed_loop.xml"))
-    data = mj.MjData(model)
-    data.qpos[:4] = inverse(*HOME_MM, ArmGeometry(200, 180, 60, 80))
-    mj.mj_forward(model, data)
+    arm = cad_scene()
+    model, data = arm.model, arm.data
     history = read("events")
     cursor = history[-1]["id"] if history else ""
     with mj.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False) as view:

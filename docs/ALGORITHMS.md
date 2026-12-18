@@ -2,7 +2,7 @@
 
 场景：评委把桌面物品随意摆放，对系统说一句话（"我渴了"、"把最不健康的东西扔掉"）。系统理解意图、吐槽一句，机械臂把对应物品递过来或扔进垃圾桶。
 
-整体借鉴 LaViRA 的 LA→VA→RA 分层思路，代码全部自己写。没有使用 [ultra-lavira-code](https://github.com/Darkness-hy/ultra-lavira-code) 的代码：它依赖 RealSense 深度、Franka、cuRobo（CUDA），许可证为 CC BY-NC-SA 4.0。
+整体借鉴 LaViRA 的 LA→VA→RA 分层思路。当前 LA 先用 GPT 对每轮指令分类，再结合上下文回答或生成受约束计划；VA 使用 YOLOX 跟踪和相机标定；RA 执行手写技能、工作空间和急停检查。网页与桌面监视器共用 A6 CAD 导出的 MuJoCo 场景。仿真保留原关节限位和碰撞体，增加虚拟圆柱及两台相机，齿条耦合时间常数设为 4 ms。仿真坐标仅用于虚拟演示。没有使用 [ultra-lavira-code](https://github.com/Darkness-hy/ultra-lavira-code) 的代码：它依赖 RealSense 深度、Franka、cuRobo（CUDA），许可证为 CC BY-NC-SA 4.0。
 
 ## 1. 流水线
 
@@ -152,7 +152,9 @@ p_table = c + (p_top − c) · (1 − h / Hc)
 
 ## 9. 已知风险
 
-- 背景差分对光照变化敏感，演示前要固定灯光并重拍参考帧。
+- GPT 意图分类不确定或返回结构无效时不执行动作，而是澄清。
+
+背景差分对光照变化敏感，演示前要固定灯光并重拍参考帧。
 - 接触在一起的物体会被合并，演示时让评委把物品分开摆放，或者在界面里提示。
 - 透明和反光物体的识别和吸取都不稳。
 - 单应性标定误差是否满足抓取精度，要用真实机械臂验证。
