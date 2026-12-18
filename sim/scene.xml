@@ -1,0 +1,50 @@
+<mujoco model="A6 4-axis desk arm">
+  <compiler angle="radian" autolimits="true" inertiafromgeom="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="5"/>
+  <visual><headlight diffuse="0.8 0.8 0.8" ambient="0.3 0.3 0.3"/><global azimuth="135" elevation="-25" offwidth="1024" offheight="768"/></visual>
+  <default><joint damping="0.08" armature="0.001"/><geom friction="0.8 0.02 0.002" condim="4"/><position kp="25" kv="1.2"/></default>
+  <worldbody>
+    <light pos="0 -1 2" dir="0 0 -1"/>
+    <geom name="floor" type="plane" size="2 2 .02" rgba=".78 .79 .81 1"/>
+    <camera name="overview" pos=".78 -.95 .76" xyaxes=".79 .61 0 -.30 .39 .87" fovy="48"/>
+    <body name="table" pos=".30 0 -.035"><geom type="box" size=".34 .42 .035" rgba=".48 .32 .19 1"/></body>
+    <body name="base" pos="0 0 0.005">
+      <geom type="cylinder" size=".065 .045" rgba=".18 .20 .23 1"/>
+      <body name="yaw" pos="0 0 .0748">
+        <joint name="j1_yaw" type="hinge" axis="0 0 1" range="-2.97 2.97"/>
+        <geom type="cylinder" pos="0 0 .025" size=".043 .025" rgba=".25 .29 .34 1"/>
+        <body name="shoulder" pos="0 -.003 .0552">
+          <joint name="j2_shoulder" type="hinge" axis="0 -1 0" range="-1.57 1.57"/>
+          <geom type="capsule" fromto="0 0 -.025 0 0 .095" size=".033" rgba=".17 .49 .80 1"/>
+          <body name="upper" pos="0 -.020 .135">
+            <joint name="j3_elbow" type="hinge" axis="0 -1 0" range="-2.09 2.09"/>
+            <geom type="capsule" fromto="0 0 0 .146 0 0" size=".023" rgba=".12 .58 .72 1"/>
+            <body name="forearm" pos=".146 -.0055 0">
+              <joint name="j4_roll" type="hinge" axis="1 0 0" range="-2.97 2.97"/>
+              <geom type="capsule" fromto="0 0 0 .062 0 0" size=".021" rgba=".20 .66 .55 1"/>
+              <body name="grip" pos=".062 0 0">
+                <joint name="grip_pinion" type="hinge" axis="1 0 0" range="-.6753 .6234"/>
+                <geom type="box" pos=".015 0 0" size=".025 .033 .041" rgba=".28 .30 .33 1"/>
+                <body name="jaw0" pos=".0485 0 -.037"><joint name="jaw0_slide" type="slide" axis="0 0 -1" range="-.013 .012"/><geom type="box" pos=".018 0 0" size=".034 .009 .006" rgba=".15 .16 .17 1"/></body>
+                <body name="jaw1" pos=".0485 0 .037"><joint name="jaw1_slide" type="slide" axis="0 0 1" range="-.013 .012"/><geom type="box" pos=".018 0 0" size=".034 .009 .006" rgba=".15 .16 .17 1"/></body>
+                <site name="tcp" pos=".0485 0 0" size=".006" rgba="1 0 0 1"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="object" pos=".28 -.12 .055"><freejoint/><geom name="target" type="cylinder" size=".027 .055" mass=".12" rgba=".90 .23 .13 1"/></body>
+    <body name="tray" pos=".40 .20 .012"><geom type="box" size=".07 .08 .012" rgba=".14 .65 .28 1"/></body>
+  </worldbody>
+  <actuator>
+    <position name="yaw_motor" joint="j1_yaw" kp="40" kv="2.5" ctrlrange="-2.97 2.97" forcerange="-12 12"/>
+    <position name="shoulder_motor" joint="j2_shoulder" kp="25" kv="1.2" ctrlrange="-1.57 1.57" forcerange="-5.5 5.5"/>
+    <position name="elbow_motor" joint="j3_elbow" kp="25" kv="1.2" ctrlrange="-2.09 2.09" forcerange="-5.5 5.5"/>
+    <position name="roll_motor" joint="j4_roll" kp="12" kv=".6" ctrlrange="-2.97 2.97" forcerange="-5.5 5.5"/>
+    <position name="grip_motor" joint="grip_pinion" kp="10" kv=".5" ctrlrange="-.6753 .6234" forcerange="-1.6 1.6"/>
+    <position name="jaw0_motor" joint="jaw0_slide" kp="100" kv="2" ctrlrange="-.013 .012" forcerange="-30 30"/>
+    <position name="jaw1_motor" joint="jaw1_slide" kp="100" kv="2" ctrlrange="-.013 .012" forcerange="-30 30"/>
+  </actuator>
+  <equality><weld name="demo_grasp" body1="grip" body2="object" active="false" solref="0.01 1"/></equality>
+</mujoco>

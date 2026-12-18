@@ -1,0 +1,13 @@
+.venv/
+.simenv/
+.scratch/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+/DEP/
+/HANDOFF.md
+/STOP
+/config/calibration.json
+/sim/assets/step_assembly_reference.stl
+/sim/demo.png

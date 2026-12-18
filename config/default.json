@@ -1,0 +1,31 @@
+{
+  "_note": "workspace / z / drop_zones / handover are placeholders; replace with the real arm limits and measured positions",
+  "camera": "webcam:0",
+  "diff_threshold": 18,
+  "camera_height_mm": 1000,
+  "workspace_mm": {"x": [150, 450], "y": [-250, 250], "z": [20, 300]},
+  "max_speed_mm_s": 150,
+  "z_mm": {"hover": 120, "pick": 25, "place": 40},
+  "drop_zones_mm": {"trash": [300, -200], "tray": [300, 200]},
+  "handover_mm": [300, 0, 180],
+  "object_heights_mm": {"default": 30},
+  "stop_file": "STOP",
+  "calibration_file": "config/calibration.json",
+  "arm": {
+    "_note": "placeholders matching docs/HARDWARE.md step 4-5; replace with measured values",
+    "link1_mm": 200,
+    "link2_mm": 180,
+    "tool_mm": 60,
+    "base_height_mm": 80,
+    "mcu_port": "/dev/ttyUSB0",
+    "mcu_baud": 115200,
+    "motors": {
+      "_note": "J1 yaw = IM6014 (RS485); J2/J3/J4 + gripper = RS05 (CAN 1Mbps via USB_CANHUB). CAN channel order depends on NUC enumeration - verify per channel.",
+      "yaw": {"type": "IM6014", "bus": "RS485", "device": "/dev/ttyUSB1", "baud": 4000000, "id": 0, "gear_ratio": 38.0, "_gear_note": "VERIFY on bench: rotate output shaft exactly 1 turn, rotor revolutions = ratio"},
+      "shoulder": {"type": "RS05", "can": "can0", "id": 1},
+      "elbow": {"type": "RS05", "can": "can1", "id": 2},
+      "wrist": {"type": "RS05", "can": "can2", "id": 3},
+      "gripper": {"type": "RS05", "can": "can3", "id": 4}
+    }
+  }
+}

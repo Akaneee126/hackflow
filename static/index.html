@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>hackflow</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #14161a; color: #e6e6e6; }
+  main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 16px; padding: 16px; }
+  img { width: 100%; border-radius: 8px; background: #000; display: block; }
+  .panel { display: flex; flex-direction: column; gap: 10px; }
+  button { padding: 10px 14px; border: 0; border-radius: 6px; font-size: 15px; cursor: pointer; background: #2d6cdf; color: #fff; }
+  button.warn { background: #c0392b; font-weight: bold; }
+  button.ghost { background: #3a3f48; }
+  input { padding: 10px; border-radius: 6px; border: 1px solid #444; background: #1e2127; color: #eee; font-size: 15px; }
+  pre { background: #1e2127; padding: 10px; border-radius: 6px; margin: 0; white-space: pre-wrap; font-size: 13px; }
+  .say { font-size: 20px; min-height: 28px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .badge { font-size: 13px; opacity: .8; }
+</style>
+</head>
+<body>
+<main>
+  <section><img id="view" alt="camera"></section>
+  <section class="panel">
+    <div class="badge" id="badge"></div>
+    <div class="row">
+      <button class="ghost" onclick="post('/api/ref')">拍空桌参考</button>
+      <button class="warn" onclick="post('/api/stop')">急停</button>
+      <button class="ghost" onclick="post('/api/clear_stop')">解除急停</button>
+    </div>
+    <div class="row">
+      <input id="cmd" placeholder="说点什么，比如：我渴了" onkeydown="if(event.key==='Enter')send()">
+      <button id="mic" style="flex:0 0 auto" onclick="listen()">🎤</button>
+      <button style="flex:0 0 auto" onclick="send()">发送</button>
+    </div>
+    <div class="badge">标定：先在下面填机械臂坐标(mm)，再点画面对应点采点（≥6点），最后拟合</div>
+    <div class="row" style="align-items:center">
+      <input id="calX" placeholder="机械臂 X" inputmode="decimal">
+      <input id="calY" placeholder="机械臂 Y" inputmode="decimal">
+    </div>
+    <div class="row">
+      <button class="ghost" onclick="calFit()">拟合标定</button>
+      <button class="ghost" onclick="calClear()">清空采点</button>
+    </div>
+    <pre id="calInfo">采点: 0</pre>
+    <div class="say" id="say"></div>
+    <pre id="steps"></pre>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script>
+const view = document.getElementById('view');
+let busy = false;
+function loadFrame() {
+  if (busy) return;
+  busy = true;
+  const img = new Image();
+  img.onload = () => { view.src = img.src; busy = false; };
+  img.onerror = () => { busy = false; };
+  img.src = '/api/frame?t=' + Date.now();
+}
+setInterval(loadFrame, 200);
+
+async function post(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                              body: body ? JSON.stringify(body) : undefined});
+  if (!r.ok) alert((await r.json()).detail || r.statusText);
+  return r.ok ? r.json() : null;
+}
+async function send() {
+  const el = document.getElementById('cmd');
+  if (!el.value.trim()) return;
+  document.getElementById('say').textContent = '想一想…';
+  const res = await post('/api/command', {text: el.value});
+  if (res) { document.getElementById('say').textContent = res.say; speak(res.say); }
+  else document.getElementById('say').textContent = '';
+}
+function speak(t) {
+  if (!t || !window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(t);
+  u.lang = 'zh-CN';
+  speechSynthesis.speak(u);
+}
+function listen() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert('此浏览器不支持语音识别，请输入文字（Chrome 支持，需联网）'); return; }
+  const btn = document.getElementById('mic');
+  const rec = new SR();
+  rec.lang = 'zh-CN';
+  rec.interimResults = false;
+  btn.textContent = '…';
+  rec.onresult = e => {
+    const text = e.results[0][0].transcript;
+    document.getElementById('cmd').value = text;
+    btn.textContent = '🎤';
+    send();
+  };
+  rec.onerror = () => { btn.textContent = '🎤'; };
+  rec.onend = () => { btn.textContent = '🎤'; };
+  rec.start();
+}
+async function calRefresh() {
+  const r = await (await fetch('/api/cal/points')).json();
+  document.getElementById('calInfo').textContent =
+    '采点: ' + r.count + (r.points.length ? '\n' + r.points.map(p =>
+      `像素(${Math.round(p.px)},${Math.round(p.py)}) → (${p.x},${p.y})`).join('\n') : '');
+}
+async function calFit() {
+  const res = await post('/api/cal/fit');
+  if (res) alert(`拟合完成: ${res.count} 点, RMS ${res.rms_mm} mm` + (res.warning ? '\n' + res.warning : ''));
+  calRefresh();
+}
+async function calClear() {
+  await fetch('/api/cal/points', {method: 'DELETE'});
+  calRefresh();
+}
+view.addEventListener('click', async e => {
+  const x = document.getElementById('calX').value, y = document.getElementById('calY').value;
+  if (x === '' || y === '') { alert('先填机械臂 X/Y 坐标(mm)，再点画面采点'); return; }
+  const r = view.getBoundingClientRect();
+  const px = (e.clientX - r.left) / r.width * view.naturalWidth;
+  const py = (e.clientY - r.top) / r.height * view.naturalHeight;
+  const res = await post('/api/cal/points', {px, py, x: parseFloat(x), y: parseFloat(y)});
+  if (res) calRefresh();
+});
+calRefresh();
+async function poll() {
+  const s = await (await fetch('/api/state')).json();
+  document.getElementById('badge').textContent =
+    `状态: ${s.status} | 参考帧: ${s.has_ref ? '已拍' : '未拍'} | 标定: ${s.calibrated ? '已标定' : '占位(不可抓取)'}` +
+    (s.stopped ? ' | 已急停' : '');
+  document.getElementById('steps').textContent = s.last.steps ? JSON.stringify(s.last.steps, null, 1) : '';
+  document.getElementById('log').textContent = (s.arm_log || []).map(x => x.join(' ')).join('\n');
+}
+setInterval(poll, 500);
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+opencv-python
+numpy
+anthropic
+fastapi
+uvicorn[standard]
+pyserial
