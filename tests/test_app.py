@@ -42,9 +42,11 @@ class TestApp(unittest.TestCase):
         appmod.S = None
         self.client = TestClient(appmod.app)
         self.s = appmod.state()
+        self.assertEqual(self.client.post("/api/camera/start").status_code, 200)
         self.s.skills.sleep = lambda s: None
 
     def tearDown(self):
+        appmod.shutdown_camera()
         appmod.S = None
         self.tmp.cleanup()
 
@@ -106,6 +108,33 @@ class TestApp(unittest.TestCase):
         self.assertTrue(self.s.capture_paused)
         self.assertEqual(self.client.post('/api/camera/start').status_code,200)
 
+    def test_late_release_keeps_new_tab(self):
+        self.client.post('/api/camera/start?client=new')
+        self.assertFalse(self.client.post('/api/camera/release').json()['released'])
+        self.assertEqual(self.client.get('/api/frame').status_code, 200)
+        self.assertTrue(self.client.post('/api/camera/stop?client=new').json()['released'])
+        self.client.get('/api/state')
+        self.client.get('/api/simulation/events')
+        self.assertIsNone(self.s.cam)
+
+    def test_abandoned_capture_expires_after_command(self):
+        self.s.clients[""] -= 20
+        self.s.watchdog.cancel()
+        with self.s.lock:
+            appmod.expire_clients(self.s)
+        self.assertIsNotNone(self.s.cam)
+        self.s.watchdog.cancel()
+        appmod.expire_clients(self.s)
+        self.assertIsNone(self.s.cam)
+
+    def test_stale_frame_recovers(self):
+        replacement = ScriptedCamera()
+        with patch.object(self.cam, "read", side_effect=RuntimeError("stale")), patch.object(
+                appmod, "open_camera", return_value=replacement):
+            self.assertEqual(self.client.get('/api/frame').status_code, 503)
+            self.assertTrue(self.client.post('/api/camera/start').json()["reopened"])
+        self.assertIs(self.s.cam, replacement)
+
     def test_command_vlm_error_is_visible_and_safe(self):
         self.s.vlm = lambda *args: (_ for _ in ()).throw(RuntimeError("provider unavailable"))
         r = self.client.post('/api/command', json={'text': '水杯是什么牌子'})
@@ -129,6 +158,60 @@ class TestApp(unittest.TestCase):
         self.assertTrue(appmod.is_visual_question('这瓶水是什么牌子？'))
         self.assertFalse(appmod.is_visual_question('用机械臂抓取一瓶健康的水？'))
         self.assertFalse(appmod.is_visual_question('把水递给我好吗？'))
+
+    def test_conversation_uses_new_detections_and_page_memory(self):
+        calls = []
+        def answer(system, user, image):
+            calls.append(user)
+            if len(calls) == 1:
+                return json.dumps(dict(say="推荐水", focus="农夫山泉"))
+            return json.dumps(dict(say="拿水", focus="农夫山泉", steps=[
+                dict(skill="pick", target=2), dict(skill="handover")]))
+        self.s.vlm = answer
+        def ask(text, session="one"):
+            return self.client.post("/api/command", json=dict(text=text, session=session)).json()
+        self.assertEqual(ask("哪个更健康？")["steps"], [])
+        self.assertEqual(ask("把它递给我", "two")["mode"], "clarify")
+        with patch.object(appmod,"local_detections",return_value=self.fake_yolo_results()):
+            self.assertEqual(ask("把它递给我")["target_id"], 2)
+        self.assertIn("农夫山泉", calls[-1])
+        self.client.post("/api/conversation/clear",json=dict(text="",session="one"))
+        self.assertEqual(ask("把它递给我")["mode"], "clarify")
+
+    def test_chat_without_camera_cannot_move(self):
+        self.client.post("/api/camera/stop")
+        self.s.vlm = lambda system,user,image: json.dumps(dict(say="你好", steps=[dict(skill="handover")]))
+        reply = self.client.post("/api/command", json=dict(text="你好", simulate=True)).json()
+        self.assertEqual(reply["mode"], "chat")
+        self.assertEqual(reply["steps"], [])
+
+    def test_cancel_while_model_waits(self):
+        import threading
+        started, finish = threading.Event(), threading.Event()
+        def slow(*args):
+            started.set()
+            finish.wait(4)
+            return '{"say":"late","steps":[{"skill":"point","target":2}]}'
+        self.s.vlm = slow
+        with patch.object(appmod, "local_detections",return_value=self.fake_yolo_results()):
+            worker = threading.Thread(target=lambda: self.client.post("/api/command",
+                json=dict(text="指向水瓶",simulate=True)))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.client.post("/api/command",json=dict(text="先别动"))
+                worker.join(1)
+                self.assertEqual(self.s.status, "cancelled")
+                self.assertFalse(self.s.lock.locked())
+                self.assertIsNone(self.s.sim_frame)
+            finally:
+                finish.set()
+
+    def test_model_timeout(self):
+        self.s.vlm = lambda *a: (_ for _ in ()).throw(TimeoutError())
+        res = self.client.post("/api/command", json=dict(text="桌上有什么？")).json()
+        self.assertIn("超时",res["say"])
+        self.assertFalse(self.s.lock.locked())
 
     def test_detection_tuning(self):
         self.client.post('/api/ref')
@@ -176,7 +259,7 @@ class TestApp(unittest.TestCase):
     def test_command_without_reference_uses_live_detection_ids(self):
         with patch.object(appmod, "local_detections", return_value={"objects": [], "object_map": {}, "annotated": self.cam.cur}):
             self.s.vlm = lambda *a: self.fail("no detections must short circuit")
-            r = self.client.post("/api/command", json={"text": "hi"})
+            r = self.client.post("/api/command", json={"text": "拿一瓶水"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["mode"], "yolo")
         self.assertEqual(r.json()["steps"], [])
@@ -207,10 +290,66 @@ class TestApp(unittest.TestCase):
         self.assertEqual(self.s.arm.log, [])
         self.assertFalse(self.s.lock.locked())
 
+    def simulate_command(self, detections):
+        self.s.vlm = lambda *args: json.dumps({"say": "给你", "steps": [
+            {"skill": "pick", "target": 2}, {"skill": "handover"}]})
+        with patch.object(appmod, "local_detections", side_effect=detections):
+            response = self.client.post("/api/command", json={"text":"递给我", "simulate":True})
+            self.assertEqual(response.json()["target_id"], 2)
+            self.assertTrue(self.s.lock.acquire(timeout=12))
+            self.s.lock.release()
+        self.assertEqual(self.s.arm.log, [])
+        return self.client.get("/api/state").json()
+
+    def test_simulation_handover(self):
+        result = self.simulate_command([self.fake_yolo_results(), self.fake_yolo_results()])
+        self.assertEqual(result["status"], "done", result)
+        url = "/api/simulation/events"
+        events = self.client.get(url).json()
+        self.assertTrue(any("step=" in e["line"] and "接触指=2/2" in e["line"] for e in events))
+        self.assertIn("执行成功", events[-1]["line"])
+        self.assertEqual(self.client.get(url, params={"after": events[-1]["id"]}).json(), [])
+        target = result["last"]["target"]
+        self.assertTrue(target["in_workspace"])
+        self.assertEqual(target["z_mm"], 25)
+        np.testing.assert_allclose(target["arm_xy_mm"], result["last"]["sim_xy_mm"], atol=6)
+        self.assertEqual(self.client.get("/api/simulation/frame").headers["content-type"], "image/jpeg")
+
+    def test_virtual_table_preserves_out_of_bounds_calibration(self):
+        self.s.frame_shape = (1080, 1440, 3)
+        self.s.vlm = lambda *a: json.dumps({"steps": [{"skill": "pick", "target": 6},
+                                                      {"skill": "handover"}]})
+        found = {"objects": [dict(track_id=6, name="瓶子", score=.893, center=[1064,375],
+                                  box=[876,1,1253,749])], "annotated": self.cam.cur,
+                 "object_map": {6: self.fake_yolo_results()["object_map"][2]}}
+        body = dict(text="抓一瓶东鹏特饮", simulate=True)
+        with patch.object(appmod, "local_detections", return_value=found), patch.object(
+                self.s.skills, "_xy", return_value=(54.7,174.4)):
+            strict = self.client.post("/api/command", json=body).json()
+            self.assertIn("X=54.7", strict["execution"])
+            demo = self.client.post("/api/command", json=dict(body, virtual_table=True)).json()
+            self.assertTrue(self.s.lock.acquire(timeout=12))
+            self.s.lock.release()
+        self.assertFalse(demo["target"]["in_workspace"])
+        self.assertEqual(demo["target"]["arm_xy_mm"], [54.7,174.4])
+        np.testing.assert_allclose(demo["target"]["sim_goal_mm"], [285.28,57.33], atol=.01)
+        self.assertEqual(self.s.status, "done", self.s.last)
+
+    def test_target_disappears(self):
+        result = self.simulate_command([self.fake_yolo_results(), {"objects":[]}])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("消失", result["last"]["error"])
+        self.assertEqual(self.client.get("/api/simulation/frame").status_code, 404)
+
+    def test_simulation_stop(self):
+        self.client.post("/api/stop")
+        result = self.simulate_command([self.fake_yolo_results()])
+        self.assertEqual(result["status"], "halted")
+
     def test_bad_plan_does_not_move_arm_and_frees_lock(self):
         self.s.vlm = lambda *a: "not json"
         with patch.object(appmod,"local_detections",side_effect=lambda s,img:self.fake_yolo_results()):
-            r = self.client.post("/api/command", json={"text": "x"})
+            r = self.client.post("/api/command", json={"text": "帮我拿水"})
         self.assertEqual(r.status_code, 200)
         self.assertIn("error", r.json())
         self.assertEqual(self.s.arm.log, [])
@@ -219,7 +358,7 @@ class TestApp(unittest.TestCase):
     def test_empty_table_short_circuits(self):
         self.s.vlm = lambda *a: self.fail("empty detector output must short circuit")
         with patch.object(appmod,"local_detections",return_value={"objects":[],"object_map":{},"annotated":self.cam.cur}):
-            r = self.client.post("/api/command", json={"text": "x"})
+            r = self.client.post("/api/command", json={"text": "帮我拿水"})
         self.assertEqual(r.json()["steps"], [])
         self.assertFalse(self.s.lock.locked())
 
@@ -227,7 +366,7 @@ class TestApp(unittest.TestCase):
         self.client.post("/api/stop")
         self.s.vlm = lambda *a: json.dumps({"say": "", "steps": [{"skill": "place", "zone": "trash"}]})
         with patch.object(appmod,"local_detections",side_effect=lambda s,img:self.fake_yolo_results()):
-            r=self.client.post("/api/command", json={"text": "x"})
+            r=self.client.post("/api/command", json={"text": "帮我拿水"})
         self.assertEqual(r.status_code,200)
         self.assertEqual(r.json()["execution"],"仅生成计划，未执行机械臂动作")
         self.assertEqual(self.s.arm.log, [])

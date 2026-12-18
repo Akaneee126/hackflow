@@ -23,7 +23,7 @@ def make_vlm(model: str | None = None):
                     timeout=30.0, max_retries=0)
     model = model or os.environ.get("HACKFLOW_MODEL", DEFAULT_MODEL)
 
-    def call(system: str, user: str, jpeg: bytes) -> str:
+    def call(system: str, user: str, jpeg: bytes | None) -> str:
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -32,7 +32,7 @@ def make_vlm(model: str | None = None):
                     {"type": "text", "text": user},
                     {"type": "image_url", "image_url": {
                         "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
-                ]},
+                ] if jpeg else user},
             ],
             max_tokens=500,
         )

@@ -93,8 +93,8 @@
     <div class="card panel">
     <div class="badge" id="badge"></div>
     <div class="row">
-      <button onclick="post('/api/camera/start')">开始采集</button>
-      <button class="ghost" onclick="post('/api/camera/stop')">停止采集</button>
+      <button onclick="startCapture()">开始采集</button>
+      <button class="ghost" onclick="stopCapture()">停止采集</button>
       <button class="ghost" onclick="post('/api/ref')">拍空桌参考</button>
       <button class="warn" onclick="post('/api/stop')">急停</button>
       <button class="ghost" onclick="post('/api/clear_stop')">解除急停</button>
@@ -104,9 +104,36 @@
     <div class="hint" id="cameraInfo">读取相机参数中…</div>
     <div class="row">
       <input id="cmd" placeholder="说点什么，比如：我渴了" onkeydown="if(event.key==='Enter')send()">
-      <button id="mic" style="flex:0 0 auto" onclick="listen()">🎤</button>
+      <button id="mic" style="flex:0 0 auto" onclick="listen()" aria-pressed="false">🎤 开始</button>
       <button style="flex:0 0 auto" onclick="send()">发送</button>
     </div>
+    <div class="hint" id="voiceState" role="status">点一次开启连续对话 · 停顿后自动发送 · 说“结束对话”退出</div>
+    <div class="row">
+      <button class="ghost" onclick="cancelCurrent()">取消任务</button>
+      <button class="ghost" onclick="forget()">清空对话</button>
+      <label><input type="checkbox" id="readAloud" checked> 语音播报</label>
+    </div>
+    <details><summary id="memoryState">本页对话 · 暂无记录</summary>
+      <div id="turns" style="white-space:pre-wrap;overflow:auto;max-height:190px;line-height:1.7"></div>
+    </details>
+    <label><input id="simulate" type="checkbox" style="width:auto"> 在 MuJoCo 中执行 · 简化四轴臂</label>
+    <div id="desktopTools" hidden>
+      <label style="display:block;margin-bottom:8px">仿真坐标
+        <select id="simSpace">
+          <option value="demo">虚拟桌面演示 · 按画面比例映射</option>
+          <option value="cal">标定坐标验证 · 保留原始位置</option>
+        </select>
+      </label>
+      <button class="ghost" id="openViewer">打开预览</button>
+      <span class="hint" id="viewerStatus" role="status"></span>
+    </div>
+    <div class="say" id="say"></div>
+    <section style="background:#eff6ff;border-radius:12px;padding:12px">
+      <strong id="execution" role="status">等待指令</strong>
+      <div id="targetInfo" style="white-space:pre-line;line-height:1.8;font-size:14px"></div>
+      <img id="simFrame" alt="MuJoCo 仿真" style="display:none;cursor:default">
+      <div id="steps" class="hint"></div>
+    </section>
     <div class="title">自动标定 · 棋盘格</div>
     <div class="hint">9×6 个方格填 8×5 个内角点。只需行列数即可检测。</div>
     <div class="row" id="fields">
@@ -132,9 +159,6 @@
       <button class="ghost" onclick="calClear()">清空采点</button>
     </div>
     <pre id="calInfo">采点: 0</pre>
-    <div class="say" id="say"></div>
-    <div id="targetInfo" class="hint"></div>
-    <pre id="steps"></pre>
     <pre id="log"></pre>
     </div>
   </section>
@@ -149,14 +173,14 @@ localMode.onchange=()=>{
   if(localMode.checked) showMask.checked=false;
 };
 async function loadFrame() {
-  if (busy || endpoints.length) return;
+  if (!cameraReady || busy || endpoints.length) return;
   busy = true;
   const local=localActive();
   localResult.hidden=!local;
   const img = new Image();
   let summary='';
   img.onload = () => {
-    if (!endpoints.length && local===localActive()) {
+    if (cameraReady && !endpoints.length && local===localActive()) {
       view.src = img.src;
       if(local) localResult.textContent=summary;
     }
@@ -173,7 +197,7 @@ async function loadFrame() {
     if (!response.ok) throw Error(data.detail);
     summary=[`识别到 ${data.objects.length} 件 · 推理 ${data.ms} ms · 亮度 ${data.brightness}/255`+
       (data.brightness<55?' · 画面偏暗，识别已自动提亮':''),
-      ...data.objects.map(o=>`#${o.track_id}  ${o.name}  ${Math.round(o.score*100)}%   中心 (${o.center.join(', ')}) px`)].join('\n');
+      ...data.objects.map(o=>`${o.selected?"✓ ":""}#${o.track_id}  ${o.name}  ${Math.round(o.score*100)}%   中心 (${o.center.join(', ')}) px`)].join('\n');
     img.src='data:image/jpeg;base64,'+data.frame;
   } catch(e) {
     localResult.textContent=e.message;
@@ -188,47 +212,265 @@ async function post(url, body) {
   if (!r.ok) alert((await r.json()).detail || r.statusText);
   return r.ok ? r.json() : null;
 }
-async function send() {
-  const el = document.getElementById('cmd');
-  if (!el.value.trim()) return;
-  document.getElementById('say').textContent = '想一想…';
-  const res = await post('/api/command', {text: el.value});
-  if (res) {
-    document.getElementById('say').textContent = res.say || res.error || '暂时无法回答。';
-    if (res.say) speak(res.say);
-    if (res.error) document.getElementById('steps').textContent = '问答服务错误：' + res.error;
-  } else document.getElementById('say').textContent = '请求失败，请检查后端服务。';
+const simToggle=document.getElementById('simulate');
+const viewerButton=document.getElementById('openViewer');
+const viewerStatus=document.getElementById('viewerStatus');
+async function checkViewer(){
+  if(!simToggle.checked || viewerButton.disabled) return;
+  try {
+    const r=await fetch('/api/simulation/viewer',{cache:'no-store'});
+    if(!r.ok) return;
+    const v=await r.json();
+    viewerStatus.textContent=v.ready?'PowerShell 和 MuJoCo 已连接':v.running?'等待预览连接…':
+      v.exit_code?'预览启动失败或异常退出，可重试':'窗口已关闭，可重新打开';
+  } catch {viewerStatus.textContent='无法连接本地服务';}
+}
+async function launchViewer(){
+  if(viewerButton.disabled) return;
+  viewerButton.disabled=true;
+  viewerStatus.textContent='正在打开 PowerShell 和 MuJoCo…';
+  try {
+    const r=await fetch('/api/simulation/viewer',{method:'POST',headers:{'X-Hackflow':'desktop'}});
+    if(!r.ok) throw Error(r.status===404?'请重启 8000 端口的后端':(await r.json()).detail);
+  } catch(e){viewerStatus.textContent=e.message;}
+  finally {viewerButton.disabled=false;}
+}
+viewerButton.onclick=launchViewer;
+simToggle.onchange=()=>{
+  document.getElementById('desktopTools').hidden=!simToggle.checked;
+  if(simToggle.checked) launchViewer();
+};
+setInterval(checkViewer,1200);
+const byId=id=>document.getElementById(id);
+let turn=0, pending=false, recognition=null;
+const historyLines=[];
+async function cancelCurrent(){
+  turn++;
+  pending=false;
+  discardVoice();
+  window.speechSynthesis?.cancel();
+  try{
+    const r=await post('/api/cancel');
+    byId('say').textContent=r?.say || '取消失败，请检查任务状态';
+  }catch{byId('say').textContent='无法确认取消，请检查连接';}
+}
+async function forget(){
+  if(await post('/api/conversation/clear',{text:'',session:cameraId})){
+    historyLines.length=0;
+    byId('turns').textContent=byId('say').textContent='';
+    byId('memoryState').textContent='本页对话 · 已清空';
+    window.speechSynthesis?.cancel();
+  }
+}
+async function send(voice=false){
+  if(recognition && !voice){recognition.submit();return;}
+  const text=byId('cmd').value.trim();
+  if(!text) return;
+  if(pending && !/停|取消|算了|别动|住手/.test(text)){
+    byId('voiceState').textContent='正在处理上一条，可点击取消任务';
+    return;
+  }
+  const id=++turn;
+  pending=true;
+  window.speechSynthesis?.cancel();
+  byId('say').textContent='想一想…';
+  try{
+    const r=await fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},
+      signal:AbortSignal.timeout(45000),body:JSON.stringify({text,session:cameraId,
+      simulate:simToggle.checked,virtual_table:simToggle.checked && byId('simSpace').value==='demo'})});
+    const res=await r.json();
+    if(id!==turn) return;
+    if(!r.ok) throw Error(res.detail || '请求失败');
+    const answer=res.say || '暂时无法回答。';
+    byId('say').textContent=answer;
+    historyLines.push('我 · '+text+'\n管家 · '+answer);
+    if(historyLines.length>6) historyLines.shift();
+    byId('turns').textContent=historyLines.join('\n');
+    byId('turns').scrollTop=byId('turns').scrollHeight;
+    byId('memoryState').textContent='最近 '+historyLines.length+' 轮'+(res.focus?' · 当前对象 '+res.focus:'');
+    if(res.say && byId('readAloud').checked && (!voice || recognition)){
+      byId('voiceState').textContent=voice?'正在播报，播完自动续听':'正在播报';
+      await speak(res.say);
+      if(!voice) byId('voiceState').textContent='播报结束';
+    }
+  }catch(e){
+    if(id===turn) byId('say').textContent=e.name==='TimeoutError'?'请求超时，请先检查任务状态':e.message;
+  }finally{if(id===turn) pending=false;}
 }
 async function applyCamera() {
   const body={}; for(const [id,key] of [['exposure','exposure_us'],['gain','gain_db'],['fps','fps']]) { const v=document.getElementById(id).value; if(v!=='') body[key]=Number(v); }
   const r=await post('/api/camera/settings',body); if(r) document.getElementById('cameraInfo').textContent='当前参数: '+JSON.stringify(r);
 }
-async function loadCameraSettings() { try { const r=await (await fetch('/api/camera/settings')).json(); if(Object.keys(r).length) document.getElementById('cameraInfo').textContent='当前参数: '+JSON.stringify(r); } catch(e){} }
-async function pollCameraFps() { try { const r=await (await fetch('/api/camera/settings')).json(); if(r.RuntimeFPS !== undefined) document.getElementById('fpsBadge').textContent='FPS '+r.RuntimeFPS.toFixed(1); } catch(e){} }
+async function loadCameraSettings() {
+  try {
+    const r=await (await fetch(cameraUrl('settings'))).json();
+    if(!cameraReady) return;
+    cameraInfoBox.textContent=r.Diagnostics
+      ? `${r.Diagnostics.model} · 曝光 ${r.ExposureTime} μs · 增益 ${r.Gain?.toFixed(1)} dB`
+      : '相机已连接';
+  } catch(e){cameraInfoBox.textContent=e.message;}
+}
+const cameraId=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+const cameraUrl=action=>'/api/camera/'+action+'?client='+cameraId;
+const cameraInfoBox=document.getElementById('cameraInfo');
+let cameraReady=false, wantCamera=true, connecting=false, checking=false, retryAt=0;
+async function startCapture(){
+  wantCamera=true;
+  if(connecting) return;
+  connecting=true;
+  cameraInfoBox.textContent='正在连接相机…';
+  try{
+    const r=await fetch(cameraUrl('start'),{method:'POST',signal:AbortSignal.timeout(12000)});
+    const data=await r.json();
+    if(!r.ok) throw Error(data.detail);
+    if(!wantCamera){await stopCapture();return;}
+    cameraReady=true;
+    loadCameraSettings();
+    loadFrame();
+  }catch(e){
+    cameraReady=false;
+    retryAt=Date.now()+3000;
+    cameraInfoBox.textContent=e.message+' · 稍后自动重试';
+  }finally{connecting=false;}
+}
+async function stopCapture(){
+  wantCamera=cameraReady=false;
+  view.removeAttribute('src');
+  localResult.textContent='已停止取图';
+  document.getElementById('fpsBadge').textContent='已停止';
+  try{
+    const r=await post(cameraUrl('stop'));
+    cameraInfoBox.textContent=r?.released?'设备已释放':r?.remaining?'其他页面仍在采集':'等待任务结束后释放';
+  }catch{cameraInfoBox.textContent='释放请求失败，等待后台超时回收';}
+}
+async function pollCameraFps(){
+  if(!wantCamera || connecting || checking || Date.now()<retryAt) return;
+  if(!cameraReady) return startCapture();
+  checking=true;
+  try{
+    const r=await fetch(cameraUrl('settings'),{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    if(!r.ok) throw Error('无法读取相机状态');
+    const data=await r.json();
+    if(!wantCamera) return;
+    if(!data.connected || data.Diagnostics?.age_ms>2000){
+      cameraReady=false;
+      return startCapture();
+    }
+    if(data.RuntimeFPS!==undefined)
+      document.getElementById('fpsBadge').textContent='FPS '+data.RuntimeFPS.toFixed(1)+' · '+data.Diagnostics.age_ms+' ms';
+  }catch(e){cameraInfoBox.textContent=e.message;cameraReady=false;}
+  finally{checking=false;}
+}
 function speak(t) {
   if (!t || !window.speechSynthesis) return;
   const u = new SpeechSynthesisUtterance(t);
   u.lang = 'zh-CN';
-  speechSynthesis.speak(u);
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>{speechSynthesis.cancel();resolve();},30000);
+    u.onend=u.onerror=()=>{clearTimeout(timer);resolve();};
+    speechSynthesis.speak(u);
+  });
 }
-function listen() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert('此浏览器不支持语音识别，请输入文字（Chrome 支持，需联网）'); return; }
-  const btn = document.getElementById('mic');
-  const rec = new SR();
-  rec.lang = 'zh-CN';
-  rec.interimResults = false;
-  btn.textContent = '…';
-  rec.onresult = e => {
-    const text = e.results[0][0].transcript;
-    document.getElementById('cmd').value = text;
-    btn.textContent = '🎤';
-    send();
-  };
-  rec.onerror = () => { btn.textContent = '🎤'; };
-  rec.onend = () => { btn.textContent = '🎤'; };
-  rec.start();
+function listen(){
+  if(recognition){discardVoice();return;}
+  const SR=window.SpeechRecognition || window.webkitSpeechRecognition;
+  const status=byId('voiceState'), btn=byId('mic'), input=byId('cmd');
+  if(!SR){status.textContent='浏览器不支持语音识别，请使用文字输入';return;}
+  if(pending){status.textContent='请等本轮结束再开启对话';return;}
+  window.speechSynthesis?.cancel();
+  let active=null, saved='', draft='', finalText='', waiting=false, restart, silence;
+  const session=recognition={submit,discard:()=>close('连续对话已关闭')};
+  btn.textContent='■ 结束对话';
+  btn.classList.add('warn');
+  btn.setAttribute('aria-pressed','true');
+  input.readOnly=true;
+  status.textContent='正在启动麦克风…';
+
+  function pause(){
+    clearTimeout(restart);
+    clearTimeout(silence);
+    const rec=active;
+    active=null;
+    rec?.abort();
+  }
+  function close(message){
+    if(recognition!==session) return;
+    recognition=null;
+    pause();
+    window.speechSynthesis?.cancel();
+    input.readOnly=false;
+    btn.textContent='🎤 开始';
+    btn.classList.remove('warn');
+    btn.setAttribute('aria-pressed','false');
+    status.textContent=message;
+  }
+  async function submit(){
+    const text=(saved+finalText).trim();
+    if(waiting || recognition!==session || draft || !text) return;
+    if(/^(结束对话|退出对话|关闭麦克风|停止监听)[。！!？]*$/.test(text)){
+      close('连续对话已关闭');
+      return;
+    }
+    waiting=true;
+    pause();
+    input.value=text;
+    saved=finalText=draft='';
+    status.textContent='正在等待回答…';
+    await send(true);
+    if(recognition!==session) return;
+    status.textContent='准备续听…';
+    restart=setTimeout(()=>{waiting=false;start();},350);
+  }
+  function schedule(){
+    clearTimeout(silence);
+    const text=(saved+finalText).trim();
+    if(!text || draft) return;
+    const incomplete=/(把|帮我|给我|拿|抓|一瓶|一个|那瓶|这瓶|然后|还有|那个|我想|我想要|，|、)$/.test(text);
+    silence=setTimeout(submit,incomplete?3200:1500);
+  }
+  function start(){
+    if(recognition!==session || waiting) return;
+    const rec=active=new SR();
+    const current=()=>recognition===session && active===rec;
+    rec.lang='zh-CN';
+    rec.continuous=true;
+    rec.interimResults=true;
+    rec.onstart=()=>{if(current()) status.textContent='正在听 · '+(saved || '停顿后自动发送');};
+    rec.onspeechstart=()=>{if(current()) clearTimeout(silence);};
+    rec.onresult=e=>{
+      if(!current()) return;
+      finalText=draft='';
+      for(const result of Array.from(e.results)){
+        if(result.isFinal) finalText+=result[0].transcript;
+        else draft+=result[0].transcript;
+      }
+      status.textContent='正在听 · '+saved+finalText+draft;
+      schedule();
+    };
+    rec.onerror=e=>{
+      if(!current() || e.error==='no-speech') return;
+      close(({'not-allowed':'请允许浏览器使用麦克风','service-not-allowed':'浏览器禁止语音服务',
+        'audio-capture':'未找到可用麦克风，请检查设备',network:'语音服务连接失败，可改用文字',
+        aborted:'听写被中断'})[e.error] || '语音识别失败，请重试');
+    };
+    rec.onend=()=>{
+      if(!current()) return;
+      active=null;
+      if(draft.trim()){
+        input.value=saved+finalText+draft;
+        close('有未确认的语音，未发送，请核对输入框');
+        return;
+      }
+      saved+=finalText;
+      finalText=draft='';
+      status.textContent='正在续听 · '+saved;
+      restart=setTimeout(start,300);
+    };
+    try{rec.start();}catch{close('麦克风启动失败，请检查权限');}
+  }
+  start();
 }
+function discardVoice(){recognition?.discard();}
 async function calRefresh() {
   const r = await (await fetch('/api/cal/points')).json();
   document.getElementById('calInfo').textContent =
@@ -405,7 +647,6 @@ view.addEventListener('click', async e => {
   if (res) calRefresh();
 });
 calRefresh();
-loadCameraSettings();
 setInterval(pollCameraFps, 1000);
 const visionFields=[thresholdField,minField,maxField];
 let visionLoaded=false;
@@ -448,26 +689,38 @@ async function poll() {
     (s.capture_paused ? ' | 采集已暂停' : '') + (s.stopped ? ' | 已急停' : '');
   const planSteps=s.last.steps || [];
   const target=s.last.target;
-  document.getElementById('steps').textContent = planSteps.length
-    ? JSON.stringify(planSteps, null, 1) + (s.last.execution ? '\\n'+s.last.execution : '') : '';
-  document.getElementById('targetInfo').textContent = target
-    ? `选中 #${target.id} ${target.name} · 置信度 ${Math.round(target.score*100)}% · 像素中心 (${target.center_px.join(', ')}) · ${target.coordinate_status}`
-    : '';
+  const names={pick:'抓取',place:'放置',point:'指向',handover:'递送',wait:'等待',trash:'垃圾区',tray:'托盘'};
+  const status=document.getElementById('execution');
+  status.textContent = s.stopped ? '已急停' : s.status==='planning' ? '正在规划…' :
+    s.status==='plan_ready' ? '规划成功 · 仅预览' : s.last.execution || (s.last.error?'规划或问答失败':s.last.say?'无动作':'等待指令');
+  status.style.color=s.stopped || s.last.error || s.status==='failed'?'#b42318':s.status==='done'?'#047857':'#174896';
+  document.getElementById('steps').textContent = planSteps.map(v=>
+    names[v.skill]+(v.target?' #'+v.target:v.zone?' '+names[v.zone]:'')).join(' → ');
+  const xy=arr=>arr.map(x=>x.toFixed(1)).join(', ');
+  document.getElementById('targetInfo').textContent = target ? [
+    `#${target.id} ${target.name} · ${Math.round(target.score*100)}% · 中心 (${target.center_px.join(', ')}) px`,
+    s.calibrated ? target.coordinate_status : '占位映射 · 仅供仿真',
+    `平面 XY (${xy(target.plane_xy_mm)}) mm`,
+    `原始目标 XY (${xy(target.arm_xy_mm)}) · Z ${target.z_mm} mm · ${target.in_workspace?'工作空间内':'超出工作空间'}`,
+    target.virtual_table ? `虚拟桌面 XY (${xy(target.sim_goal_mm)}) mm · 仅供演示` : '',
+    ...(s.last.neighbors?.length ? [`红色目标 #${target.id} · 蓝色避让 ${s.last.neighbors.map(o=>'#'+o.id).join('、')}`] : []),
+    s.last.sim_xy_mm ? `仿真相机 XY (${xy(s.last.sim_xy_mm)}) mm` : ''
+  ].join('\n') : '';
+  const sim=document.getElementById('simFrame');
+  sim.style.display=s.last.frame_id?'block':'none';
+  if(s.last.frame_id && sim.dataset.frame!==s.last.frame_id){
+    sim.dataset.frame=s.last.frame_id;
+    sim.src='/api/simulation/frame?v='+s.last.frame_id;
+  }
   document.getElementById('log').textContent = (s.arm_log || []).map(x => x.join(' ')).join('\n');
 }
-setInterval(poll, 500);
-async function reconnectCamera() {
-  for (let i=0;i<4;i++) {
-    try {
-      const r=await fetch('/api/camera/start',{method:'POST'});
-      if (r.ok) return;
-    } catch {}
-    await new Promise(resolve=>setTimeout(resolve,400));
-  }
-}
-reconnectCamera();
+setInterval(poll, 180);
+window.addEventListener('pageshow',()=>{if(wantCamera) startCapture();});
 window.addEventListener('pagehide',()=>{
-  if(navigator.sendBeacon) navigator.sendBeacon('/api/camera/release');
+  discardVoice();
+  window.speechSynthesis?.cancel();
+  cameraReady=false;
+  navigator.sendBeacon(cameraUrl('release'));
 });
 </script>
 </body>

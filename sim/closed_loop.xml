@@ -40,6 +40,19 @@
       <freejoint/>
       <geom name="payload" type="cylinder" size=".019 .025" mass=".055" rgba=".95 .12 .04 1"/>
     </body>
+    <!-- Unused objects stay outside the camera and arm envelope. -->
+    <body name="neighbor1" pos="1.1 0 .025">
+      <freejoint/>
+      <geom name="other1" type="cylinder" size=".019 .025" mass=".055" rgba=".03 .45 .95 1"/>
+    </body>
+    <body name="neighbor2" pos="1.2 0 .025">
+      <freejoint/>
+      <geom name="other2" type="cylinder" size=".019 .025" mass=".055" rgba=".03 .45 .95 1"/>
+    </body>
+    <body name="neighbor3" pos="1.3 0 .025">
+      <freejoint/>
+      <geom name="other3" type="cylinder" size=".019 .025" mass=".055" rgba=".03 .45 .95 1"/>
+    </body>
   </worldbody>
   <actuator>
     <position joint="yaw"/>

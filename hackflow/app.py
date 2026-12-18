@@ -7,20 +7,24 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import threading
+from collections import deque
+from datetime import datetime
 from uuid import uuid4
 from pathlib import Path
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+import subprocess
+import sys
+import time
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
 from . import calibration as cal_mod
-from . import perception, plan
+from . import perception, plan, dialogue
 from .arm import FakeArm, SafeArm
 from .calibration import Calibration
 from .camera import open_camera
@@ -58,9 +62,13 @@ class DetectionSettings(BaseModel):
 
 class State:
     def __init__(self):
-        self.cam = open_camera(os.environ.get("HACKFLOW_CAMERA", CFG["camera"]))
+        self.cam = None
+        self.camera_lock = threading.RLock()
+        self.clients = {}
+        self.watchdog = None
+        self.camera_error = ""
         self.camera_spec = os.environ.get("HACKFLOW_CAMERA", CFG["camera"])
-        self.camera_closed = False
+        self.camera_closed = True
         self.ref: np.ndarray | None = None
         self.detection = DetectionSettings()
         self.stats = None
@@ -69,15 +77,18 @@ class State:
         self.local_confidence = 55
         self.vision_lock = threading.Lock()
         self.cancel = threading.Event()
+        self.sessions = {}
         self.sim_frame = None
+        self.events = deque(maxlen=300)
+        self.pose = None
+        self.event_lock = threading.Lock()
         self.lock = threading.Lock()  # one command at a time
         self.status = "idle"
-        self.capture_paused = False
+        self.capture_paused = True
         self.last: dict = {}
         self.safety = Safety.from_config(CFG)
-        frame = self.cam.read()
-        self.frame_shape = frame.shape
-        self.cal, self.calibrated = load_calibration(frame.shape)
+        self.frame_shape = (0, 0, 3)
+        self.cal, self.calibrated = load_calibration((1, 1, 3))
         self.cal_points: list[dict] = []  # collected calibration point pairs
         self.chess_preview = None
         self.chess_stage = ""
@@ -98,6 +109,10 @@ class State:
             self.arm = driver
         self.skills = Skills(SafeArm(driver, self.safety), self.cal, CFG)
         self.vlm = None
+
+    def trace(self, message):
+        with self.event_lock:
+            self.events.append({"id": uuid4().hex, "line": f"{datetime.now():%H:%M:%S}  {message}"})
 
     def get_vlm(self):
         if self.vlm is None:
@@ -149,7 +164,7 @@ def local_detections(s: State, img: np.ndarray, confidence: int | None = None):
         ink=(0,255,0) if selected else (50,230,255)
         cv2.rectangle(annotated,(x1,y1),(x2,y2),ink,4 if selected else 2)
         cv2.drawMarker(annotated,item["center"],ink,cv2.MARKER_CROSS,22,3)
-        label=f"#{tid} {item['name']} {item['score']:.0%}"
+        label=f"#{tid}  {item['score']:.0%}"
         pos=(x1+4,max(30,y1-6))
         for col,thickness in [((0,0,0),6),(ink,2)]:
             cv2.putText(annotated,label,pos,cv2.FONT_HERSHEY_SIMPLEX,.8,col,thickness)
@@ -162,19 +177,13 @@ def local_detections(s: State, img: np.ndarray, confidence: int | None = None):
 
 class Command(BaseModel):
     simulate: bool = False
+    virtual_table: bool = False
     text: str
-
-
-QUESTION_INTENT = re.compile(
-    r"(什么(?:牌子|品牌|颜色|东西)|是什么|哪(?:个|只|瓶|种)|"
-    r"(?:看得出|看出|能看清|认得出|叫(?:什么|啥)|多大|多高|在哪里|是什么样))")
-ACTION_INTENT = re.compile(r"(?:抓|拿|取|递|给我|扔|丢|放到|放进|放在|移动|指向|指一下|挑一瓶)")
+    session: str = ""
 
 
 def is_visual_question(text: str) -> bool:
-    # A trailing question mark is conversational punctuation, not proof this is
-    # a pure question. Explicit manipulation verbs take precedence.
-    return bool(QUESTION_INTENT.search(text)) and not bool(ACTION_INTENT.search(text))
+    return dialogue.intent(text) == "visual_question"
 
 
 def synthetic_obj(t: plan.FallbackTarget, shape) -> perception.Obj:
@@ -199,7 +208,7 @@ def make_verifier(s: "State"):
         return None
 
     def verify(obj: perception.Obj) -> bool:
-        cur = s.cam.read()
+        cur = read_camera(s)
         objs = s.detection.detect(s.ref, cur)
         return all((o.center[0] - obj.center[0]) ** 2 + (o.center[1] - obj.center[1]) ** 2 > 40 ** 2
                    for o in objs)
@@ -218,7 +227,7 @@ def frame(mask: bool = False):
         raise HTTPException(409, "相机已释放，请点击开始采集")
     if s.capture_paused:
         raise HTTPException(409, "camera capture paused")
-    cur = s.cam.read()
+    cur = read_camera(s)
     ref, cfg = s.ref, s.detection
     out = cur
     if ref is not None:
@@ -246,7 +255,7 @@ def recognize_frame(confidence: int = 55):
     try:
         with s.vision_lock:
             s.local_confidence = confidence
-            result = local_detections(s, s.cam.read(), confidence)
+            result = local_detections(s, read_camera(s), confidence)
     except cv2.error as exc:
         raise HTTPException(503, "模型运行失败，请检查模型文件和 OpenCV 版本") from exc
     result.pop("object_map",None)
@@ -264,7 +273,7 @@ def capture_ref():
     try:
         if s.capture_paused:
             raise HTTPException(409, "请先开始采集")
-        s.ref = s.cam.read().copy()
+        s.ref = read_camera(s).copy()
         s.stats = None
     finally:
         s.lock.release()
@@ -285,82 +294,146 @@ def set_detection(cfg: DetectionSettings):
     finally:
         s.lock.release()
 
-@app.post("/api/camera/stop")
-def camera_stop():
-    s = state(); s.capture_paused = True; s.cam.pause()
-    return {"paused": True}
+def read_camera(s):
+    with s.camera_lock:
+        if not s.cam or s.capture_paused:
+            raise HTTPException(409, "相机已释放")
+        try:
+            return s.cam.read()
+        except RuntimeError as exc:
+            s.camera_error = str(exc)
+            raise HTTPException(503, s.camera_error) from exc
+
+
+def close_camera(s):
+    # Caller serializes against settings, reads and device initialization.
+    s.capture_paused = True
+    if s.cam is not None:
+        try:
+            s.cam.close()
+        except Exception as exc:
+            s.camera_error = str(exc)
+            raise
+        s.cam = None
+    s.camera_closed = True
+
+
+def schedule_expiry(s):
+    if s.watchdog is None:
+        s.watchdog = threading.Timer(2, expire_clients, (s,))
+        s.watchdog.daemon = True
+        s.watchdog.start()
+
+
+def expire_clients(s):
+    with s.camera_lock:
+        s.watchdog = None
+        now = time.monotonic()
+        s.clients = {k: t for k, t in s.clients.items() if now - t < 15}
+        if s.cam is None:
+            return
+        if s.clients or not s.lock.acquire(blocking=False):
+            schedule_expiry(s)
+            return
+        try:
+            close_camera(s)
+        finally:
+            s.lock.release()
+
 
 @app.post("/api/camera/start")
-def camera_start():
+def camera_start(client: str = ""):
     s = state()
-    if not s.lock.acquire(blocking=False):
-        raise HTTPException(409, "任务执行中，请稍后重试")
-    try:
-        if s.camera_closed or s.cam is None:
-            s.cam = open_camera(s.camera_spec)
-            frame = s.cam.read()
-            if frame.shape != s.frame_shape:
-                s.frame_shape = frame.shape
-                s.cal, s.calibrated = load_calibration(frame.shape)
-                s.skills.cal = s.cal
-            s.camera_closed = False
-        s.cam.resume()
-        s.capture_paused = False
-        return {"paused": False, "reopened": True}
-    except Exception as e:
-        s.capture_paused = True
-        raise HTTPException(503, f"相机重新连接失败：{e}") from e
-    finally:
-        s.lock.release()
+    with s.camera_lock:
+        if not s.lock.acquire(blocking=False):
+            raise HTTPException(409, "任务执行中，请稍后重试")
+        try:
+            if s.cam is not None:
+                try:
+                    s.cam.read()
+                except RuntimeError:
+                    close_camera(s)
+            reopened = s.cam is None
+            if reopened:
+                s.cam = open_camera(s.camera_spec)
+                frame = s.cam.read()
+                if frame.shape != s.frame_shape:
+                    cal, calibrated = load_calibration(frame.shape)
+                    s.cal = s.skills.cal = cal
+                    s.calibrated = calibrated
+                    s.frame_shape = frame.shape
+                    s.ref = None
+                    s.cal_points.clear()
+                s.chess_preview = None
+                s.local_tracks.tracks.clear()
+            s.camera_closed = s.capture_paused = False
+            s.camera_error = ""
+            s.clients[client] = time.monotonic()
+            schedule_expiry(s)
+            return {"paused": False, "reopened": reopened}
+        except Exception as exc:
+            s.camera_error = str(exc)
+            close_camera(s)
+            raise HTTPException(503, f"相机重新连接失败：{exc}") from exc
+        finally:
+            s.lock.release()
 
 
+@app.post("/api/camera/stop")
 @app.post("/api/camera/release")
-def camera_release():
+def camera_release(client: str = ""):
     s = state()
-    if not s.lock.acquire(blocking=False):
-        raise HTTPException(409, "任务执行中，暂不能释放相机")
-    try:
-        if s.cam is not None:
-            s.cam.close()
-        s.cam = None
-        s.camera_closed = True
-        s.capture_paused = True
-        return {"released": True}
-    finally:
-        s.lock.release()
+    with s.camera_lock:
+        s.clients.pop(client, None)
+        if s.clients:
+            return {"released": False, "remaining": len(s.clients)}
+        if not s.lock.acquire(blocking=False):
+            schedule_expiry(s)
+            return {"released": False, "pending": True}
+        try:
+            close_camera(s)
+            return {"released": True}
+        finally:
+            s.lock.release()
 
 
 def shutdown_camera():
-    global S
-    if S is not None and S.cam is not None:
-        try:
-            S.cam.close()
-        finally:
-            S.cam = None
-            S.camera_closed = True
+    if S is not None:
+        with S.camera_lock:
+            if S.watchdog:
+                S.watchdog.cancel()
+            close_camera(S)
 
 
 app.router.add_event_handler("shutdown", shutdown_camera)
 
+
 @app.get("/api/camera/settings")
-def camera_settings():
+def camera_settings(client: str = ""):
     s = state()
-    out = s.cam.get_settings() if hasattr(s.cam, "get_settings") else {}
-    if hasattr(s.cam, "runtime_fps"): out["RuntimeFPS"] = round(s.cam.runtime_fps(), 1)
-    if hasattr(s.cam, "diagnostics"): out["Diagnostics"] = s.cam.diagnostics()
-    return out
+    with s.camera_lock:
+        if client in s.clients:
+            s.clients[client] = time.monotonic()
+        out = s.cam.get_settings() if hasattr(s.cam, "get_settings") else {}
+        if hasattr(s.cam, "diagnostics"):
+            out["Diagnostics"] = s.cam.diagnostics()
+            out["RuntimeFPS"] = out["Diagnostics"]["runtime_fps"]
+        out["connected"] = client in s.clients and s.cam is not None
+        return out
+
 
 @app.post("/api/camera/settings")
 def camera_settings_set(body: dict):
     s = state()
-    if not hasattr(s.cam, "set_settings"):
-        raise HTTPException(400, "camera settings are available for MVS cameras only")
-    try:
-        out = s.cam.set_settings(body.get("exposure_us"), body.get("gain_db"), body.get("fps"))
-        if hasattr(s.cam, "runtime_fps"): out["RuntimeFPS"] = round(s.cam.runtime_fps(), 1)
-        return out
-    except RuntimeError as e:
-        raise HTTPException(400, str(e)) from e
+    with s.camera_lock:
+        if not hasattr(s.cam, "set_settings"):
+            raise HTTPException(400, "请先打开 MVS 相机")
+        try:
+            out = s.cam.set_settings(body.get("exposure_us"), body.get("gain_db"), body.get("fps"))
+            out["RuntimeFPS"] = round(s.cam.runtime_fps(), 1)
+            return out
+        except RuntimeError as e:
+            raise HTTPException(400, str(e)) from e
 
 
 class CalPoint(BaseModel):
@@ -451,7 +524,7 @@ def detect_board(s, p):
     if s.capture_paused:
         raise HTTPException(409, "采集已暂停，请先开始采集")
     s.chess_stage = "读取相机画面"
-    img = s.cam.read()
+    img = read_camera(s)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     lo, hi = np.percentile(gray[::4, ::4], [1, 99])
     info = f"亮度 {gray.mean():.0f}/255 · 灰度范围 P1–P99 {lo:.0f}–{hi:.0f}"
@@ -554,6 +627,7 @@ def run_board(p: BoardSize):
 def get_state():
     s = state()
     return {"status": s.status, "camera": s.camera_spec, "has_ref": s.ref is not None, "calibrated": s.calibrated,
+            "camera_error": s.camera_error, "camera_clients": len(s.clients),
             "capture_paused": s.capture_paused, "detection": s.detection, "stats": s.stats,
             "stopped": Path(CFG["stop_file"]).exists(), "last": s.last, "arm_log": s.arm_log[-12:]}
 
@@ -572,40 +646,89 @@ def clear_stop():
     return {"stopped": False}
 
 
+@app.post("/api/cancel")
+def cancel_task():
+    s = state()
+    active = s.status in ("planning", "simulating")
+    if active:
+        s.cancel.set()
+    return {"mode": "cancel", "say": "已请求取消当前任务。" if active else "当前没有运行中的任务。", "steps": []}
+
+
+@app.post("/api/conversation/clear")
+def clear_conversation(cmd: Command):
+    s = state()
+    if not s.lock.acquire(False):
+        raise HTTPException(409, "请先取消或等待任务结束")
+    try:
+        s.sessions.pop(cmd.session, None)
+        return {"ok": True}
+    finally:
+        s.lock.release()
+
+
 @app.post("/api/command")
 def command(cmd: Command):
     s = state()
-    if s.real_arm and not s.calibrated:
+    text = cmd.text.strip()
+    if not text or len(text) > 500 or len(cmd.session) > 128:
+        raise HTTPException(400, "请输入 1 到 500 个字符")
+    mode = dialogue.intent(text)
+    if mode == "stop":
+        stop()
+        return {"mode": mode, "say": "已急停。", "steps": []}
+    if mode == "cancel":
+        return cancel_task()
+    if mode == "action" and s.real_arm and not s.calibrated:
         # Never move a real arm on the placeholder homography (see HANDOFF.md §7).
         raise HTTPException(400, "real arm enabled but no calibration file: refusing to move")
     if not s.lock.acquire(blocking=False):
-        raise HTTPException(409, "a command is already running")
+        raise HTTPException(409, "任务正在进行，可说“取消任务”")
     handed_off = False  # once the worker thread owns the lock, it releases it
     try:
+        if cmd.simulate:
+            s.trace("收到仿真请求 · 等待识别与规划")
         s.cancel.clear()
         s.last = {}
         s.sim_frame = None
-        if s.cam is None or s.capture_paused:
-            raise HTTPException(409, "相机不可用")
         s.status = "planning"
-        if is_visual_question(cmd.text):
+        s.sessions = {k:v for k,v in s.sessions.items() if time.monotonic()-v.updated < 600}
+        if len(s.sessions) >= 32 and cmd.session not in s.sessions:
+            s.sessions.pop(min(s.sessions, key=lambda k:s.sessions[k].updated))
+        memory = s.sessions.setdefault(cmd.session, dialogue.Conversation())
+        prompt = memory.prompt(text)
+        if mode != "chat" and (s.cam is None or s.capture_paused):
+            raise HTTPException(409, "相机不可用，请开始采集")
+        if mode != "action":
+            visual = mode == "visual_question"
+            image = jpeg(read_camera(s)) if visual else None
+            system = ("你是机灵毒舌的桌面机械臂管家。简短回答，绝不触发动作，不宣称已执行。"
+                      "只返回 JSON，say 是中文回答，focus 是唯一选中或推荐的物体名称（含品牌，不写编号），"
+                      "列举多个物体、看不清或无明确对象时 focus 为空字符串。")
+            system += "用户只是在询问图片，请根据当前画面回答。" if visual else "用户正在聊天。"
+            vlm = s.get_vlm()
+            answer = dialogue.call(lambda: vlm(system, prompt, image), s.cancel)
             try:
-                answer = s.get_vlm()(
-                    "你是桌面机械臂管家，回答要毒舌、腹黑、机灵，有点幸灾乐祸但不伤人。用自然中文，先正面回答，再加一句短促挖苦。用户只是在询问图片，绝不规划或触发动作。看不清就诚实说明。",
-                    f"根据当前相机图片回答：{cmd.text}", jpeg(s.cam.read()))
-            except Exception as e:
-                s.status = "idle"
-                s.last = {"say": "视觉问答服务暂不可用，连瓶子都审不出来，真是白忙一场。",
-                          "steps": [], "error": f"{type(e).__name__}: {e}", "mode": "visual_question"}
-                return s.last
-            s.last = {"say": answer.strip(), "steps": [], "mode": "visual_question"}
+                reply = plan.parse(answer)
+            except plan.PlanError:
+                reply = {"say": answer.strip()}
+            say = reply.get("say")
+            if not isinstance(say, str) or not say.strip():
+                raise ValueError("回答为空")
+            focus = reply.get("focus", "")
+            memory.remember(text, say, focus if visual and isinstance(focus,str) else None)
+            s.last = {"say": say, "steps": [], "mode": mode, "focus": memory.focus}
+            s.status = "idle"
+            return s.last
+        if dialogue.REFERENCE.search(text) and not memory.focus:
+            s.last = {"say": "你指的是哪一件？请说出名称或编号。", "mode":"clarify", "steps":[]}
             s.status = "idle"
             return s.last
         # Planning consumes the same live YOLOX detections and persistent IDs shown
         # in the preview. The empty-table diff remains available as a diagnostic view.
         try:
             with s.vision_lock:
-                found = local_detections(s, s.cam.read())
+                found = local_detections(s, read_camera(s))
             objs = found["object_map"]
             annotated = found["annotated"]
         except Exception as e:
@@ -618,16 +741,12 @@ def command(cmd: Command):
             s.last = {"say": "没找到可靠目标，先不动。", "steps": [], "mode": "yolo"}
             return s.last
         try:
-            p = plan.make_plan(s.get_vlm(), jpeg(annotated), cmd.text,
-                               set(objs), set(CFG["drop_zones_mm"]))
+            vlm = s.get_vlm()
+            p = dialogue.call(lambda: plan.make_plan(vlm, jpeg(annotated), prompt,
+                              set(objs), set(CFG["drop_zones_mm"])), s.cancel)
         except plan.PlanError as e:
             s.status = "idle"
             s.last = {"say": "我没想明白，先不动。", "steps": [], "error": str(e)}
-            return s.last
-        except Exception as e:
-            s.status = "idle"
-            s.last = {"say": "视觉问答服务暂不可用，请检查 OpenAI 登录状态。",
-                      "steps": [], "error": f"{type(e).__name__}: {e}"}
             return s.last
         target_id = next((step.get("target") for step in p.steps
                           if step.get("skill") in ("pick", "point")), None)
@@ -636,14 +755,32 @@ def command(cmd: Command):
             item = next(o for o in found["objects"] if o["track_id"] == target_id)
             step = next(v for v in p.steps if v["skill"] in ("pick", "point"))
             target = describe_target(s, item, objs[target_id], step)
-        s.last = {"say": p.say, "steps": p.steps, "mode": "yolo",
+        if s.cancel.is_set():
+            raise dialogue.Cancelled()
+        memory.remember(text, p.say, p.focus if target else "")
+        s.last = {"focus": memory.focus, "say": p.say, "steps": p.steps, "mode": "yolo",
                   "target_id": target_id, "target": target,
                   "execution": "仅生成计划，未执行机械臂动作"}
         s.status = "plan_ready" if p.steps else "idle"
         if cmd.simulate and p.steps:
-            if not target or not target["in_workspace"]:
+            reason = "缺少抓取或指向目标"
+            if target:
+                xy = target["arm_xy_mm"]
+                if cmd.virtual_table:
+                    # Project only into the simulated bench, never change arm coordinates.
+                    xy = virtual_xy(target["center_px"], s.frame_shape)
+                target["virtual_table"] = cmd.virtual_table
+                target["sim_goal_mm"] = xy
+                reason = ""
+                for axis, value in zip("xyz", (*xy, target["z_mm"])):
+                    lo, hi = CFG["workspace_mm"][axis]
+                    if not lo <= value <= hi:
+                        reason = f"{axis.upper()}={value:.1f} mm，允许范围 {lo}～{hi} mm"
+                        break
+            if reason:
                 s.status = "failed"
-                s.last["execution"] = "仿真拒绝执行 · 缺少目标或超出工作空间"
+                s.last["execution"] = f"仿真未启动 · {reason}"
+                s.last["say"] = "这次没动。"+reason
             else:
                 s.status = "simulating"
                 s.last["execution"] = "规划成功 · 正在复核目标"
@@ -652,12 +789,30 @@ def command(cmd: Command):
                 handed_off = True
                 return response
         return s.last
-    except Exception:
+    except dialogue.Cancelled:
+        s.status = "cancelled"
+        s.last = {"mode": "cancel", "steps": [], "say": "本轮已取消。", "execution": "任务已取消"}
+        return s.last
+    except HTTPException:
         s.status = "idle"
         raise
+    except Exception as exc:
+        s.status = "idle"
+        service = "视觉问答" if mode == "visual_question" else "对话与规划"
+        message = "模型响应超时，请重试。" if "timeout" in type(exc).__name__.lower() else service+"服务暂不可用，请检查网络。"
+        s.last = {"say": message, "mode": mode, "steps": [], "error": f"{type(exc).__name__}: {exc}"}
+        return s.last
     finally:
         if not handed_off:
+            if cmd.simulate:
+                s.trace(s.last.get("execution") or "未启动仿真 · 请查看网页规划结果")
             s.lock.release()
+
+
+def virtual_xy(center, shape):
+    h, w = shape[:2]
+    u, v = center
+    return (320 - 100 * v / h, 240 * (u / w - .5))
 
 
 def describe_target(s, item, obj, step):
@@ -678,6 +833,69 @@ def describe_target(s, item, obj, step):
             "coordinate_status": "已加载标定文件" if s.calibrated else "尚未完成真实工作台标定"}
 
 
+_viewer_lock = threading.Lock()
+_viewer = None
+_heartbeat = 0.0
+_session = uuid4().hex
+
+
+def desktop_request(request):
+    if (not request.client or request.client.host not in ("127.0.0.1", "::1")
+            or request.url.hostname not in ("localhost", "127.0.0.1", "::1")
+            or request.headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
+            or request.headers.get("x-hackflow") != "desktop"):
+        raise HTTPException(403, "仅本机页面可打开预览")
+
+
+@app.post("/api/simulation/viewer")
+def open_viewer(request: Request):
+    global _viewer, _heartbeat
+    desktop_request(request)
+    if os.name != "nt":
+        raise HTTPException(409, "桌面预览需要 Windows")
+    with _viewer_lock:
+        if _viewer is None or _viewer.poll() is not None:
+            _heartbeat = 0
+            env = dict(os.environ, HACKFLOW_PORT=str(request.scope["server"][1]),
+                       HACKFLOW_PYTHON=sys.executable, HACKFLOW_SESSION=_session)
+            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            try:
+                _viewer = subprocess.Popen(
+                    [str(shell), "-NoProfile", "-Command",
+                     "& $env:HACKFLOW_PYTHON -u -m scripts.monitor_mujoco; exit $LASTEXITCODE"],
+                    cwd=ROOT, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            except OSError as exc:
+                raise HTTPException(503, f"PowerShell 启动失败 · {exc}") from exc
+        return {"pid": _viewer.pid}
+
+
+@app.get("/api/simulation/viewer")
+def viewer_status():
+    code = _viewer.poll() if _viewer else 0
+    return {"running": code is None, "ready": code is None and time.monotonic()-_heartbeat < 3,
+            "exit_code": code}
+
+
+@app.get("/api/simulation/pose")
+def viewer_pose(request: Request):
+    global _heartbeat
+    if request.headers.get("x-viewer-session") != _session:
+        raise HTTPException(409, "服务已重启")
+    _heartbeat = time.monotonic()
+    return state().pose
+
+
+@app.get("/api/simulation/events")
+def simulation_events(after: str = ""):
+    s = state()
+    with s.event_lock:
+        events = list(s.events)
+    for i, event in enumerate(reversed(events)):
+        if event["id"] == after:
+            return events[len(events)-i:]
+    return events
+
+
 @app.get("/api/simulation/frame")
 def simulation_frame():
     frame = state().sim_frame
@@ -692,29 +910,49 @@ def run_simulation(s, target, steps):
 
     def report(label, rgb):
         if s.cancel.is_set():
-            raise Stopped("已急停")
+            raise dialogue.Cancelled()
         s.sim_frame = jpeg(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
         s.last = dict(s.last, execution="MuJoCo · " + label, frame_id=uuid4().hex)
         time.sleep(.1)
 
     try:
+        if s.cancel.is_set():
+            raise dialogue.Cancelled()
         s.safety.check_stop()
         with s.vision_lock:
-            fresh = local_detections(s, s.cam.read())["objects"]
+            fresh = local_detections(s, read_camera(s))["objects"]
         match = next((o for o in fresh if o["track_id"] == target["id"]), None)
         if (not match or match["name"] != target["name"] or
                 np.linalg.norm(np.subtract(match["center"], target["center_px"])) > 15):
             raise ValueError("目标已消失或移动，请重新规划")
-        measured = simulate(target["arm_xy_mm"], steps, CFG, s.safety, report)
+        s.trace(f"目标 #{target['id']} · 复核通过 · 启动 MuJoCo")
+        xy = target["sim_goal_mm"]
+        mode = "虚拟桌面" if target["virtual_table"] else "标定映射"
+        neighbors = []
+        if target["virtual_table"]:
+            for item in fresh:
+                if item["track_id"] == target["id"] or item["name"] not in ("瓶子", "杯子", "酒杯"):
+                    continue
+                pos = virtual_xy(item["center"], s.frame_shape)
+                neighbors.append({"id": item["track_id"], "name": item["name"], "xy": pos})
+                s.trace(f"蓝色 #{item['track_id']} · XY ({pos[0]:.1f}, {pos[1]:.1f}) mm")
+        s.last = dict(s.last, neighbors=neighbors)
+        s.trace(f"{mode} · 仿真目标 XY ({xy[0]:.1f}, {xy[1]:.1f}) mm")
+        measured = simulate(xy, steps, CFG, s.safety, report, telemetry=s.trace,
+                            pose=lambda q: setattr(s, "pose", q), neighbors=neighbors)
         s.safety.check_stop()
         if s.cancel.is_set():
-            raise Stopped("已急停")
+            raise dialogue.Cancelled()
         s.last = dict(s.last, execution="MuJoCo 执行成功", sim_xy_mm=measured)
         s.status = "done"
+    except dialogue.Cancelled:
+        s.status = "halted" if s.safety.stop_file.exists() else "cancelled"
+        s.last = dict(s.last, execution="已急停" if s.status=="halted" else "仿真任务已取消")
     except Exception as exc:
         s.last = dict(s.last, execution=f"仿真执行失败 · {exc}", error=str(exc))
         s.status = "halted" if isinstance(exc, Stopped) else "failed"
     finally:
+        s.trace(s.last["execution"])
         s.lock.release()
 
 

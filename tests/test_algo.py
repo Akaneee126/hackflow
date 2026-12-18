@@ -111,9 +111,11 @@ class TestCalEndpoints(unittest.TestCase):
         appmod.S = None
         self.client = TestClient(appmod.app)
         self.s = appmod.state()
+        self.assertEqual(self.client.post("/api/camera/start").status_code, 200)
         self.s.skills.sleep = lambda s: None
 
     def tearDown(self):
+        appmod.shutdown_camera()
         appmod.S = None
         self.tmp.cleanup()
 

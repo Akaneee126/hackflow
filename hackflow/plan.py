@@ -12,8 +12,8 @@ MAX_STEPS = 4
 VlmFn = Callable[[str, str, bytes], str]
 
 SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔和乏味的“好的/这是”。用自然中文，一句话以内，先正面回答用户，再加一句短促挖苦。
-图片里的物体已用绿色轮廓和白底数字编号标出。根据用户指令，只输出一个 JSON，不要其他文字：
-{{"say": "一句吐槽或回应", "steps": [{{"skill": "...", ...}}]}}
+图片里的物体用方框和 #数字 标出。根据瓶身文字和商标区分同类饮料，无法确定就询问用户，不要猜编号。根据用户指令，只输出一个 JSON，不要其他文字：
+{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句吐槽或回应", "steps": [{{"skill": "...", ...}}]}}
 
 可用技能：
 - pick: {{"skill":"pick","target":编号,"height_mm":物体大致高度(可选)}}
@@ -34,6 +34,7 @@ class PlanError(ValueError):
 class Plan:
     say: str
     steps: list[dict]
+    focus: str = ""
 
 
 def parse(raw: str) -> dict:
@@ -72,7 +73,8 @@ def validate(obj: dict, ids: set[int], zones: set[str]) -> Plan:
             nxt = steps[i + 1]["skill"] if i + 1 < len(steps) and isinstance(steps[i + 1], dict) else None
             if nxt not in ("place", "handover"):
                 raise PlanError(f"step {i}: pick must be followed by place or handover")
-    return Plan(say, steps)
+    focus = obj.get("focus", "")
+    return Plan(say, steps, focus if isinstance(focus, str) else "")
 
 
 def make_plan(vlm: VlmFn, jpeg: bytes, instruction: str, ids: set[int], zones: set[str]) -> Plan:
@@ -98,7 +100,7 @@ def make_plan(vlm: VlmFn, jpeg: bytes, instruction: str, ids: set[int], zones: s
 
 FALLBACK_SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔，用自然中文，一句话以内，先直接回应，再加一句短促挖苦。
 这张图没有预先编号。根据用户指令回答或找到目标，只输出一个 JSON，不要其他文字：
-{{"say": "一句吐槽或回应", "name": "目标物体名(没有目标则填空字符串)",
+{{"focus":"目标名称含品牌，不写编号，不确定时留空","say": "一句吐槽或回应", "name": "目标物体名(没有目标则填空字符串)",
   "bbox": [x_min, y_min, x_max, y_max], "height_mm": 物体大致高度整数,
   "action": "handover|trash|point|none"}}
 bbox 使用 0..1000 归一化坐标（左上原点），必须紧贴物体外沿。
