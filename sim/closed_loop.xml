@@ -1,0 +1,52 @@
+<mujoco model="Desktop IK bench">
+  <option timestep=".001" cone="elliptic" impratio="20" integrator="implicitfast"/>
+  <default>
+    <geom type="capsule" size=".014" rgba=".1 .43 .72 1" friction="2 .01 .001" solref=".004 1"/>
+    <joint armature=".01"/>
+    <position kp="900" kv="12"/>
+  </default>
+  <worldbody>
+    <light pos=".3 -.3 1"/>
+    <camera name="top" pos=".3 0 1" fovy="33.39849"/>
+    <camera name="side" pos=".8 -.8 .65" xyaxes=".85 .53 0 -.26 .42 .87" fovy="43"/>
+    <geom name="table" type="plane" size="1 1 .02" rgba=".33 .36 .4 1"/>
+    <geom type="cylinder" contype="0" conaffinity="0" size=".045 .04" pos="0 0 .04"/>
+    <body pos="0 0 .08" gravcomp="1">
+      <joint name="yaw" axis="0 0 1"/>
+      <geom type="sphere" size=".022"/>
+      <body gravcomp="1">
+        <joint name="shoulder" axis="0 -1 0"/>
+        <geom fromto="0 0 0 .2 0 0"/>
+        <body pos=".2 0 0" gravcomp="1">
+          <joint name="elbow" axis="0 -1 0"/>
+          <geom fromto="0 0 0 .18 0 0" rgba=".1 .7 .65 1"/>
+          <body pos=".18 0 0" gravcomp="1">
+            <joint name="wrist" axis="0 -1 0"/>
+            <geom type="box" size=".01 .055 .016"/>
+            <site name="tcp" pos=".06 0 0" size=".002"/>
+            <body pos=".055 0.045 0" gravcomp="1">
+              <joint name="slide0" type="slide" axis="0 -1 0" range="0 .034"/>
+              <geom name="pad0" type="box" size=".022 .005 .018" rgba=".9 .9 .9 1"/>
+            </body>
+            <body pos=".055 -0.045 0" gravcomp="1">
+              <joint name="slide1" type="slide" axis="0 1 0" range="0 .034"/>
+              <geom name="pad1" type="box" size=".022 .005 .018" rgba=".9 .9 .9 1"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="item" pos=".3 0 .025">
+      <freejoint/>
+      <geom name="payload" type="cylinder" size=".019 .025" mass=".055" rgba=".95 .12 .04 1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position joint="yaw"/>
+    <position joint="shoulder"/>
+    <position joint="elbow"/>
+    <position joint="wrist"/>
+    <position joint="slide0" kp="1200" kv="15"/>
+    <position joint="slide1" kp="1200" kv="15"/>
+  </actuator>
+</mujoco>

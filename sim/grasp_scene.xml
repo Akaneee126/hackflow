@@ -1,0 +1,15 @@
+<mujoco model="A6 CAD grasp demo">
+  <include file="imported/MuJoCo_URDF/A6_4Axis_PLA_Basic.xml"/>
+  <visual><global offwidth="1024" offheight="768" azimuth="135" elevation="-22"/><headlight diffuse=".7 .7 .7" ambient=".35 .35 .35"/></visual>
+  <worldbody>
+    <light pos=".4 -.5 .9" dir="-.2 .3 -1" directional="true"/>
+    <camera name="top_camera" pos=".20 -.03 1.05" xyaxes="1 0 0 0 1 0" fovy="52"/>
+    <geom name="demo_table" type="box" pos=".20 0 -.025" size=".42 .35 .025" rgba=".46 .30 .16 1"/>
+    <body name="demo_object" pos=".2020313 -0.0285 .29971058">
+      <freejoint name="object_free"/>
+      <geom name="demo_cube" type="box" size=".018 .018 .025" mass=".08" rgba=".92 .20 .08 1" friction=".8 .03 .01"/>
+    </body>
+    <body name="demo_tray" pos=".24 .18 .012"><geom type="box" size=".07 .08 .012" rgba=".10 .55 .25 1"/></body>
+  </worldbody>
+  <equality><weld name="grasp_weld" body1="wrist_gripper" body2="demo_object" active="false" solref=".01 1"/></equality>
+</mujoco>

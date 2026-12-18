@@ -5,63 +5,182 @@
 <title>hackflow</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #14161a; color: #e6e6e6; }
-  main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 16px; padding: 16px; }
-  img { width: 100%; border-radius: 8px; background: #000; display: block; }
-  .panel { display: flex; flex-direction: column; gap: 10px; }
-  button { padding: 10px 14px; border: 0; border-radius: 6px; font-size: 15px; cursor: pointer; background: #2d6cdf; color: #fff; }
+  :root { --bg:#f4f7fb; --card:#fff; --ink:#172033; --muted:#718096; --line:#e5eaf2; --blue:#2563eb; --red:#dc2626; }
+  * { box-sizing:border-box } body { font-family:Inter,system-ui,sans-serif; margin:0; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px 8px; display:flex; align-items:center; justify-content:space-between; } h1 { margin:0; font-size:21px } h1 span { color:var(--blue); }
+  main { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(330px,.8fr); gap:18px; padding:12px 24px 24px; max-width:1500px; margin:auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:0 5px 20px #24324a0b; padding:14px; }
+  img { width:100%; aspect-ratio:4/3; object-fit:contain; border-radius:10px; background:#0b1020; display:block; cursor:crosshair; }
+  .viewbox { position:relative; } .fpsbadge { position:absolute; right:10px; top:10px; background:#111c; color:#fff; padding:5px 8px; border-radius:6px; font:12px ui-monospace,monospace; }
+  .panel { display:flex; flex-direction:column; gap:12px; }
+  button { padding:10px 13px; border:0; border-radius:8px; font-size:14px; cursor:pointer; background:var(--blue); color:#fff; font-weight:600; }
   button.warn { background: #c0392b; font-weight: bold; }
-  button.ghost { background: #3a3f48; }
-  input { padding: 10px; border-radius: 6px; border: 1px solid #444; background: #1e2127; color: #eee; font-size: 15px; }
-  pre { background: #1e2127; padding: 10px; border-radius: 6px; margin: 0; white-space: pre-wrap; font-size: 13px; }
-  .say { font-size: 20px; min-height: 28px; }
-  .row { display: flex; gap: 8px; }
-  .row > * { flex: 1; }
-  .badge { font-size: 13px; opacity: .8; }
+  button.ghost { background:#edf2f7; color:#334155; } button.warn { background:var(--red); font-weight:700; }
+  input { padding:10px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); font-size:14px; }
+  pre { background:#f7f9fc; border:1px solid var(--line); padding:10px; border-radius:8px; margin:0; white-space:pre-wrap; font-size:12px; color:#475569; }
+  .say { font-size:20px; min-height:28px; font-weight:650; } .title { font-weight:700; font-size:14px; } .hint { color:var(--muted); font-size:12px; line-height:1.5; }
+  .row { display: flex; gap: 8px; min-width:0; flex-wrap:wrap; }
+  .row > * { flex: 1 1 120px; min-width:0; }
+  label.hint { display:flex; align-items:center; gap:6px; }
+  label.hint input { width:100%; min-width:0; }
+  .badge { font-size:13px; color:var(--muted); padding:9px 10px; border-radius:8px; background:#f7f9fc; }
+  @media(max-width:850px){header{padding:14px}main{grid-template-columns:1fr;padding:8px 14px 18px}}
+  #fields label {font-size:13px;color:#475569}
+  #fields input {width:100%;margin-top:4px}
+  #boardStatus {background:#eff6ff;padding:10px;border-radius:8px;font-size:14px}
+  #preview[hidden] {display:none}
+  #preview {cursor:default}
+  button:disabled {opacity:.5;cursor:default}
+  #marks {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  #measurePanel {background:#eff6ff;border-radius:10px;padding:12px;margin:10px 0}
+  #distanceResult {display:block;color:#1745ab;font-weight:600;margin:8px 0}
+  #ruler {width:120px}
+  .fpsbadge {pointer-events:none}
+  #vision {margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+  #vision input[type=number] {width:100%;margin-top:4px}
+  #visionStatus {background:#edf6ff;padding:10px;border-radius:8px;font-size:14px}
+  #cameraInfo {overflow-wrap:anywhere}
 </style>
 </head>
 <body>
+<header><h1><span>hackflow</span> · 机械臂调试台</h1><div class="hint">CS016 / MuJoCo / FakeArm</div></header>
 <main>
-  <section><img id="view" alt="camera"></section>
+  <section class="card">
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <div class="title" id="viewTitle">实时相机画面</div>
+      <button id="measureToggle" style="flex:0 0 auto" aria-pressed="false">两点测距</button>
+    </div>
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <label><input type="checkbox" id="localMode" checked> 本地实时识别</label>
+      <label>置信度 <input id="confidence" type="range" min="10" max="95" value="55" oninput="confidenceValue.textContent=this.value+'%'"><span id="confidenceValue">55%</span></label>
+    </div>
+    <div class="viewbox">
+      <img id="view" alt="camera">
+      <svg id="marks" aria-hidden="true"></svg>
+      <div class="fpsbadge" id="fpsBadge">FPS --</div>
+    </div>
+    <div id="localResult" role="status" style="padding:10px;background:#eff6ff;line-height:1.7;white-space:pre-line">正在加载本地模型…</div>
+    <div class="hint">本地识别无需空桌参考。上方坐标是图像像素坐标，不是机械臂坐标。只有在实际工作台平面完成标定并验证后，才能用于抓取。关闭后可查看空桌差分轮廓，指令仍沿用原有流程。</div>
+    <div id="measurePanel" hidden>
+      <div class="hint">请在标定平面上选两点。点击 A 点后画面定格，重测可恢复实时画面。</div>
+      <output id="distanceResult"></output>
+      <div class="row" style="align-items:center">
+        <label>尺量值 <input id="ruler" type="number" min="0" step="any" placeholder="选填"> mm</label>
+        <button class="ghost" id="remeasure" style="flex:0 0 auto">重新测量</button>
+      </div>
+      <output id="difference"></output>
+    </div>
+    <div id="manualHint" class="hint" style="margin-top:8px">标定时先输入机械臂 XY，再点击画面中的对应位置。</div>
+    <section class="panel" id="vision">
+      <div class="row"><strong>空桌差分检测</strong>
+        <label><input id="showMask" type="checkbox" disabled> 查看前景黑白图</label>
+      </div>
+      <div id="visionStatus">请清空桌面，点击「拍空桌参考」，再分开摆放物品。</div>
+      <div class="row">
+        <label>色差阈值<input id="thresholdField" type="number" step="any"></label>
+        <label>最小面积 %<input id="minField" type="number" step="any"></label>
+        <label>最大面积 %<input id="maxField" type="number" step="any"></label>
+      </div>
+      <div class="row">
+        <button id="applyVision">应用检测参数</button>
+        <button class="ghost" id="resetVision">恢复默认值</button>
+      </div>
+      <div id="visionNote" class="hint"></div>
+      <div class="hint">白色表示相对空桌发生变化的区域。物品没有变白时可降低阈值。白色区域未编号时检查面积范围。光照或机位变化后请重拍参考。</div>
+    </section>
+  </section>
   <section class="panel">
+    <div class="card panel">
     <div class="badge" id="badge"></div>
     <div class="row">
+      <button onclick="post('/api/camera/start')">开始采集</button>
+      <button class="ghost" onclick="post('/api/camera/stop')">停止采集</button>
       <button class="ghost" onclick="post('/api/ref')">拍空桌参考</button>
       <button class="warn" onclick="post('/api/stop')">急停</button>
       <button class="ghost" onclick="post('/api/clear_stop')">解除急停</button>
     </div>
+    <div class="title">相机参数</div>
+    <div class="row"><label class="hint">曝光 <input id="exposure" type="number" min="50" step="50" placeholder="μs"></label><label class="hint">增益 <input id="gain" type="number" min="0" step="0.5" placeholder="dB"></label><label class="hint">帧率 <input id="fps" type="number" min="1" step="1" placeholder="fps"></label><button class="ghost" onclick="applyCamera()">应用</button></div>
+    <div class="hint" id="cameraInfo">读取相机参数中…</div>
     <div class="row">
       <input id="cmd" placeholder="说点什么，比如：我渴了" onkeydown="if(event.key==='Enter')send()">
       <button id="mic" style="flex:0 0 auto" onclick="listen()">🎤</button>
       <button style="flex:0 0 auto" onclick="send()">发送</button>
     </div>
-    <div class="badge">标定：先在下面填机械臂坐标(mm)，再点画面对应点采点（≥6点），最后拟合</div>
+    <div class="title">自动标定 · 棋盘格</div>
+    <div class="hint">9×6 个方格填 8×5 个内角点。只需行列数即可检测。</div>
+    <div class="row" id="fields">
+      <label>内角点列数<input type="number" min="3" max="30" value="8"></label>
+      <label>内角点行数<input type="number" min="3" max="30" value="5"></label>
+      <label>方格边长 mm<input type="number" step="any" value="15"></label>
+      <label>原点 X mm<input type="number" step="any" placeholder="机械臂 X"></label>
+      <label>原点 Y mm<input type="number" step="any" placeholder="机械臂 Y"></label>
+    </div>
+    <div id="boardCheck" class="hint"></div>
+    <div class="row"><button id="detectBoard">1 · 检测棋盘格</button><button id="saveBoard" disabled>2 · 确认并保存</button></div>
+    <div id="boardStatus" role="status">等待检测</div>
+    <img id="preview" hidden alt="本次检测快照">
+    <div class="hint">确认快照中 O 为第一个内角点，+X、+Y 与机械臂正方向一致。实测方格边长，移动相机或棋盘后重新检测。</div>
+    <div class="title">手动标定</div><div class="hint">至少采集 6 个覆盖桌面范围的点，完成后点击拟合。</div>
     <div class="row" style="align-items:center">
       <input id="calX" placeholder="机械臂 X" inputmode="decimal">
       <input id="calY" placeholder="机械臂 Y" inputmode="decimal">
     </div>
     <div class="row">
+      <button onclick="beginCalibration()">开始标定</button>
       <button class="ghost" onclick="calFit()">拟合标定</button>
       <button class="ghost" onclick="calClear()">清空采点</button>
     </div>
     <pre id="calInfo">采点: 0</pre>
     <div class="say" id="say"></div>
+    <div id="targetInfo" class="hint"></div>
     <pre id="steps"></pre>
     <pre id="log"></pre>
+    </div>
   </section>
 </main>
 <script>
 const view = document.getElementById('view');
+let measuring=false, endpoints=[], measured=null;
 let busy = false;
-function loadFrame() {
-  if (busy) return;
+function localActive() {return localMode.checked && !measuring;}
+localMode.onchange=()=>{
+  localResult.hidden=!localActive();
+  if(localMode.checked) showMask.checked=false;
+};
+async function loadFrame() {
+  if (busy || endpoints.length) return;
   busy = true;
+  const local=localActive();
+  localResult.hidden=!local;
   const img = new Image();
-  img.onload = () => { view.src = img.src; busy = false; };
-  img.onerror = () => { busy = false; };
-  img.src = '/api/frame?t=' + Date.now();
+  let summary='';
+  img.onload = () => {
+    if (!endpoints.length && local===localActive()) {
+      view.src = img.src;
+      if(local) localResult.textContent=summary;
+    }
+    busy = false;
+  };
+  img.onerror = () => { busy = false; document.getElementById('badge').textContent = '相机画面读取失败，请检查服务和 MVS 连接'; };
+  if(!local) {
+    img.src = '/api/frame?mask=' + (showMask.checked && !measuring) + '&t=' + Date.now();
+    return;
+  }
+  try {
+    const response=await fetch('/api/recognize?confidence='+confidence.value,{cache:'no-store'});
+    const data=await response.json();
+    if (!response.ok) throw Error(data.detail);
+    summary=[`识别到 ${data.objects.length} 件 · 推理 ${data.ms} ms · 亮度 ${data.brightness}/255`+
+      (data.brightness<55?' · 画面偏暗，识别已自动提亮':''),
+      ...data.objects.map(o=>`#${o.track_id}  ${o.name}  ${Math.round(o.score*100)}%   中心 (${o.center.join(', ')}) px`)].join('\n');
+    img.src='data:image/jpeg;base64,'+data.frame;
+  } catch(e) {
+    localResult.textContent=e.message;
+    setTimeout(()=>{busy=false;},1000);
+  }
 }
-setInterval(loadFrame, 200);
+setInterval(loadFrame, 100);
 
 async function post(url, body) {
   const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -74,9 +193,18 @@ async function send() {
   if (!el.value.trim()) return;
   document.getElementById('say').textContent = '想一想…';
   const res = await post('/api/command', {text: el.value});
-  if (res) { document.getElementById('say').textContent = res.say; speak(res.say); }
-  else document.getElementById('say').textContent = '';
+  if (res) {
+    document.getElementById('say').textContent = res.say || res.error || '暂时无法回答。';
+    if (res.say) speak(res.say);
+    if (res.error) document.getElementById('steps').textContent = '问答服务错误：' + res.error;
+  } else document.getElementById('say').textContent = '请求失败，请检查后端服务。';
 }
+async function applyCamera() {
+  const body={}; for(const [id,key] of [['exposure','exposure_us'],['gain','gain_db'],['fps','fps']]) { const v=document.getElementById(id).value; if(v!=='') body[key]=Number(v); }
+  const r=await post('/api/camera/settings',body); if(r) document.getElementById('cameraInfo').textContent='当前参数: '+JSON.stringify(r);
+}
+async function loadCameraSettings() { try { const r=await (await fetch('/api/camera/settings')).json(); if(Object.keys(r).length) document.getElementById('cameraInfo').textContent='当前参数: '+JSON.stringify(r); } catch(e){} }
+async function pollCameraFps() { try { const r=await (await fetch('/api/camera/settings')).json(); if(r.RuntimeFPS !== undefined) document.getElementById('fpsBadge').textContent='FPS '+r.RuntimeFPS.toFixed(1); } catch(e){} }
 function speak(t) {
   if (!t || !window.speechSynthesis) return;
   const u = new SpeechSynthesisUtterance(t);
@@ -112,29 +240,235 @@ async function calFit() {
   if (res) alert(`拟合完成: ${res.count} 点, RMS ${res.rms_mm} mm` + (res.warning ? '\n' + res.warning : ''));
   calRefresh();
 }
+async function beginCalibration() {
+  await fetch('/api/cal/points', {method:'DELETE'}); calRefresh();
+  document.getElementById('calX').focus();
+}
+const inputs = [...document.querySelectorAll('#fields input')];
+let previewId = null, runningBoard = false;
+function validateBoard() {
+  const [c,r,a,x,y] = inputs.map(el => el.valueAsNumber);
+  const valid = [c,r].every(n => Number.isInteger(n) && n>=3 && n<=30);
+  const issues = [];
+  if (!valid) issues.push('行列数须为 3–30 的整数');
+  if (!(a>0)) issues.push('边长须大于 0');
+  if (![x,y].every(Number.isFinite)) issues.push('保存前请填写原点 X 和 Y');
+  boardCheck.textContent = (valid ? `${c+1}×${r+1} 方格 · ${c*r} 点 · ` : '') +
+    (issues.join(' · ') || `内角点跨度 ${(c-1)*a} × ${(r-1)*a} mm`);
+  boardCheck.style.color = issues.length ? '#a04b00' : '#047857';
+  detectBoard.disabled = runningBoard || !valid;
+  saveBoard.disabled = runningBoard || !previewId || !!issues.length;
+}
+inputs.forEach((el,i) => el.oninput = () => {
+  if (i<2 || !previewId) {
+    previewId = null;
+    preview.hidden = true;
+    boardStatus.textContent = '等待检测';
+    boardStatus.style.color = '';
+  }
+  validateBoard();
+});
+async function autoChessboard(save) {
+  if (runningBoard) return;
+  if (!save) {previewId=null; preview.hidden=true;}
+  runningBoard = true;
+  inputs.forEach(el => el.disabled=true);
+  validateBoard();
+  const [cols,rows,square_mm,origin_x,origin_y] = inputs.map(el => el.valueAsNumber);
+  const body = {cols,rows};
+  if (save) Object.assign(body,{square_mm,origin_x,origin_y,preview_id:previewId});
+  const start = performance.now();
+  let stage = save ? '拟合并保存' : '读取画面';
+  boardStatus.style.color = '#1d4ed8';
+  boardStatus.textContent = stage + '…';
+  const timer = setInterval(async () => {
+    boardStatus.textContent = `${stage}… ${((performance.now()-start)/1000).toFixed(1)} 秒`;
+    try {
+      const data = await (await fetch('/api/cal/progress')).json();
+      if (data.stage) stage = data.stage;
+    } catch {}
+  },250);
+  try {
+    const response = await fetch('/api/cal/chessboard'+(save?'':'/preview'), {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    if (response.status===404) throw Error('当前服务缺少标定接口，请重启后端');
+    const data = await response.json();
+    if (!response.ok) throw Error(typeof data.detail==='string'?data.detail:'请检查标定参数');
+    boardStatus.style.color = '#047857';
+    if (save) {
+      previewId = null;
+      boardStatus.textContent = `已保存 · ${data.count} 点 · RMS ${data.rms_mm} mm`;
+      calRefresh();
+    } else {
+      previewId = data.preview_id;
+      preview.src = 'data:image/jpeg;base64,'+data.image;
+      preview.hidden = false;
+      boardStatus.textContent = `找到 ${data.count} 点 · ${data.info} · 请核对快照`;
+    }
+  } catch (e) {
+    boardStatus.style.color = '#b91c1c';
+    boardStatus.textContent = e.message;
+  } finally {
+    clearInterval(timer);
+    runningBoard = false;
+    inputs.forEach(el => el.disabled=false);
+    validateBoard();
+  }
+}
+detectBoard.onclick = () => autoChessboard(false);
+saveBoard.onclick = () => autoChessboard(true);
+validateBoard();
 async function calClear() {
   await fetch('/api/cal/points', {method: 'DELETE'});
   calRefresh();
 }
+function compareDistance() {
+  const ref = ruler.valueAsNumber;
+  difference.textContent = '';
+  if (ruler.validity.badInput || (ruler.value && !(ref>0))) {
+    difference.textContent = '尺量值须大于 0';
+  } else if (measured !== null && ref>0) {
+    const error = Math.abs(measured-ref);
+    difference.textContent = `绝对误差 ${error.toFixed(2)} mm · 相对误差 ${(error/ref*100).toFixed(2)}%`;
+  }
+}
+ruler.oninput = compareDistance;
+function resetDistance() {
+  endpoints=[];
+  measured=null;
+  marks.replaceChildren();
+  viewTitle.textContent='实时相机画面';
+  fpsBadge.hidden=false;
+  distanceResult.textContent='请点击起点 A';
+  compareDistance();
+  loadFrame();
+}
+remeasure.onclick=resetDistance;
+measureToggle.onclick=()=>{
+  measuring=!measuring;
+  measureToggle.textContent=measuring?'退出测距':'两点测距';
+  measureToggle.setAttribute('aria-pressed', String(measuring));
+  measurePanel.hidden=!measuring;
+  manualHint.hidden=measuring;
+  resetDistance();
+};
+function markPoint(px,py,width,height) {
+  const x=100*px/width, y=100*py/height;
+  const label=endpoints.length===1?'A':'B';
+  if (label==='B') {
+    const a=endpoints[0];
+    marks.insertAdjacentHTML('afterbegin',`<line x1="${100*a.px/width}%" y1="${100*a.py/height}%" x2="${x}%" y2="${y}%" stroke="#ffdf36" stroke-width="2"/>`);
+  }
+  marks.insertAdjacentHTML('beforeend',`<circle cx="${x}%" cy="${y}%" r="5" fill="#ffdf36" stroke="#111" stroke-width="2"/>
+    <text x="${x}%" y="${y}%" dx="${x>94?-22:9}" dy="${y<6?20:-8}" fill="white" stroke="#111" stroke-width="3" paint-order="stroke" font-weight="bold">${label}</text>`);
+}
+async function selectEndpoint(px,py,width,height) {
+  if (endpoints.length===2) return;
+  endpoints.push({px,py});
+  markPoint(px,py,width,height);
+  viewTitle.textContent='测距快照 · 已定格';
+  fpsBadge.hidden=true;
+  distanceResult.textContent='请点击终点 B';
+  if (endpoints.length===1) return;
+  const pair=endpoints;
+  const query=new URLSearchParams({ax:pair[0].px,ay:pair[0].py,bx:px,by:py,width,height});
+  distanceResult.textContent='正在计算…';
+  try {
+    const res=await fetch('/api/cal/distance?'+query,{cache:'no-store'});
+    const data=await res.json();
+    if (pair!==endpoints) return;
+    if (!res.ok) throw Error(data.detail);
+    measured=data.distance_mm;
+    const xy=point=>point.map(n=>n.toFixed(2)).join(', ');
+    distanceResult.textContent=`距离 ${measured.toFixed(2)} mm · A (${xy(data.a)}) → B (${xy(data.b)}) mm`;
+    compareDistance();
+  } catch (e) {
+    if (pair===endpoints) distanceResult.textContent=e.message+'，请重新测量';
+  }
+}
 view.addEventListener('click', async e => {
+  const r = view.getBoundingClientRect();
+  const width=view.naturalWidth, height=view.naturalHeight;
+  if (!width || !height) return;
+  const scale=Math.min(r.width/width,r.height/height);
+  const left=(r.width-width*scale)/2, top=(r.height-height*scale)/2;
+  const px=(e.clientX-r.left-left)/scale, py=(e.clientY-r.top-top)/scale;
+  if (px<0 || py<0 || px>=width || py>=height) return;
+  if (measuring) {
+    Object.assign(marks.style,{left:100*left/r.width+'%',top:100*top/r.height+'%',
+      width:100*width*scale/r.width+'%',height:100*height*scale/r.height+'%'});
+    return selectEndpoint(px,py,width,height);
+  }
   const x = document.getElementById('calX').value, y = document.getElementById('calY').value;
   if (x === '' || y === '') { alert('先填机械臂 X/Y 坐标(mm)，再点画面采点'); return; }
-  const r = view.getBoundingClientRect();
-  const px = (e.clientX - r.left) / r.width * view.naturalWidth;
-  const py = (e.clientY - r.top) / r.height * view.naturalHeight;
   const res = await post('/api/cal/points', {px, py, x: parseFloat(x), y: parseFloat(y)});
   if (res) calRefresh();
 });
 calRefresh();
+loadCameraSettings();
+setInterval(pollCameraFps, 1000);
+const visionFields=[thresholdField,minField,maxField];
+let visionLoaded=false;
+function fillVision(cfg) {
+  visionFields.forEach((el,i)=>el.value=[cfg.threshold,cfg.min_pct,cfg.max_pct][i]);
+}
+applyVision.onclick=async()=>{
+  const [threshold,min_pct,max_pct]=visionFields.map(el=>el.valueAsNumber);
+  if (!(threshold>0 && threshold<=255 && min_pct>0 && min_pct<max_pct && max_pct<=100)) {
+    visionNote.textContent='未应用。阈值范围 (0, 255]，面积须满足 0 < 最小值 < 最大值 ≤ 100%。';
+    return;
+  }
+  if(await post('/api/detection',{threshold,min_pct,max_pct})) visionNote.textContent='';
+  await poll();
+};
+resetVision.onclick=async()=>{
+  const cfg=await post('/api/detection',{});
+  if(cfg) {fillVision(cfg);visionNote.textContent='';}
+  await poll();
+};
+function updateVision(s) {
+  const cfg=s.detection, d=s.stats;
+  if(!cfg) return;
+  if(!visionLoaded) {fillVision(cfg);visionLoaded=true;}
+  if(visionFields.every(el=>el!==document.activeElement) && !visionNote.textContent.startsWith('未应用。'))
+    visionNote.textContent=`已生效 · 阈值 ${cfg.threshold} · 面积 ${cfg.min_pct}%–${cfg.max_pct}% · 服务重启后恢复默认值`;
+  showMask.disabled=!s.has_ref || measuring || localActive();
+  if(showMask.disabled) showMask.checked=false;
+  visionStatus.textContent=s.capture_paused?'采集已暂停':localActive()?'关闭本地实时识别后可查看差分结果。':endpoints.length?'测距快照已定格，退出测距后继续检测':
+    !s.has_ref?'请清空桌面，点击「拍空桌参考」，再分开摆放物品。':
+    !d?'正在检测…':`检测到 ${d.objects.length} 件 · 前景 ${d.foreground}% · 过滤过小 ${d.small} 个、过大 ${d.large} 个`+
+    (d.objects.length?' ｜ '+d.objects.map(o=>`#${o.id} (${o.center_px.join(', ')}) px`).join(' · '):'');
+}
+visionFields.forEach(el=>el.oninput=()=>visionNote.textContent='未应用。修改后请点击「应用检测参数」。');
 async function poll() {
   const s = await (await fetch('/api/state')).json();
+  updateVision(s);
   document.getElementById('badge').textContent =
     `状态: ${s.status} | 参考帧: ${s.has_ref ? '已拍' : '未拍'} | 标定: ${s.calibrated ? '已标定' : '占位(不可抓取)'}` +
-    (s.stopped ? ' | 已急停' : '');
-  document.getElementById('steps').textContent = s.last.steps ? JSON.stringify(s.last.steps, null, 1) : '';
+    (s.capture_paused ? ' | 采集已暂停' : '') + (s.stopped ? ' | 已急停' : '');
+  const planSteps=s.last.steps || [];
+  const target=s.last.target;
+  document.getElementById('steps').textContent = planSteps.length
+    ? JSON.stringify(planSteps, null, 1) + (s.last.execution ? '\\n'+s.last.execution : '') : '';
+  document.getElementById('targetInfo').textContent = target
+    ? `选中 #${target.id} ${target.name} · 置信度 ${Math.round(target.score*100)}% · 像素中心 (${target.center_px.join(', ')}) · ${target.coordinate_status}`
+    : '';
   document.getElementById('log').textContent = (s.arm_log || []).map(x => x.join(' ')).join('\n');
 }
 setInterval(poll, 500);
+async function reconnectCamera() {
+  for (let i=0;i<4;i++) {
+    try {
+      const r=await fetch('/api/camera/start',{method:'POST'});
+      if (r.ok) return;
+    } catch {}
+    await new Promise(resolve=>setTimeout(resolve,400));
+  }
+}
+reconnectCamera();
+window.addEventListener('pagehide',()=>{
+  if(navigator.sendBeacon) navigator.sendBeacon('/api/camera/release');
+});
 </script>
 </body>
 </html>

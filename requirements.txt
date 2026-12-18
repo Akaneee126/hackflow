@@ -1,6 +1,8 @@
 opencv-python
 numpy
-anthropic
+openai
+python-dotenv
 fastapi
 uvicorn[standard]
 pyserial
+mujoco==4.2.0

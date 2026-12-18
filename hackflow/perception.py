@@ -41,12 +41,21 @@ def diff_mask(ref: np.ndarray, cur: np.ndarray, thresh: float = 18.0) -> np.ndar
 def detect(ref: np.ndarray, cur: np.ndarray, thresh: float = 18.0,
            min_frac: float = 0.001, max_frac: float = 0.4) -> list[Obj]:
     mask = diff_mask(ref, cur, thresh)
+    return analyze_mask(mask, cur, min_frac, max_frac)[0]
+
+
+def analyze_mask(mask, cur, min_frac, max_frac):
+    small = large = 0
     total = mask.shape[0] * mask.shape[1]
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     objs: list[Obj] = []
     for c in contours:
         area = cv2.contourArea(c)
-        if area < min_frac * total or area > max_frac * total:
+        if not area or area < min_frac * total:
+            small += 1
+            continue
+        if area > max_frac * total:
+            large += 1
             continue
         m = cv2.moments(c)
         center = (m["m10"] / m["m00"], m["m01"] / m["m00"])
@@ -57,7 +66,7 @@ def detect(ref: np.ndarray, cur: np.ndarray, thresh: float = 18.0,
     objs.sort(key=lambda o: o.center[0])  # stable left-to-right ids
     for i, o in enumerate(objs, 1):
         o.id = i
-    return objs
+    return objs, small, large
 
 
 def annotate(img: np.ndarray, objs: list[Obj]) -> np.ndarray:

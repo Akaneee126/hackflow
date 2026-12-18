@@ -1,0 +1,276 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A6_4Axis_PLA_Basic URDF (Z-up, meters, kg, rad)
+  References the exact CAD-assembly-frame millimeter STL meshes in meshes/*.stl with scale="0.001 0.001 0.001".
+  Zero pose (q=0): upper arm vertical (+Z), forearm horizontal (+X), gripper opening 56 mm.
+  CAD nominal pose: j2_shoulder = +0.38397244 rad (+22 deg), j3_elbow = -0.20943951 rad (-12 deg).
+-->
+<robot name="A6_4Axis_PLA_Basic">
+  <mujoco>
+    <compiler meshdir="meshes" balanceinertia="true" discardvisual="false"/>
+  </mujoco>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.000971 0.000175 0.034165" rpy="0 0 0"/>
+      <mass value="0.855431"/>
+      <inertia ixx="3.159390e-03" ixy="1.517352e-05" ixz="1.302297e-05"
+               iyy="3.133480e-03" iyz="3.258620e-06" izz="5.625059e-03"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.012000" rpy="1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/base_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_base_link">
+        <color rgba="0.33 0.37 0.41 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.012000" rpy="1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/base_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="shoulder_link">
+    <inertial>
+      <origin xyz="-0.000000 0.017027 0.050313" rpy="0 0 0"/>
+      <mass value="0.237011"/>
+      <inertia ixx="1.206017e-04" ixy="1.476498e-09" ixz="-5.731927e-09"
+               iyy="1.188762e-04" iyz="-1.669647e-05" izz="8.203544e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 -0.062800" rpy="1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/shoulder_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_shoulder_link">
+        <color rgba="0.86 0.88 0.91 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 -0.062800" rpy="1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/shoulder_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="j1_yaw" type="revolute">
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <origin xyz="0.000000 0.000000 0.074800" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.97" upper="2.97" effort="12.0" velocity="20.0"/>
+    <dynamics damping="0.15" friction="0.12"/>
+  </joint>
+
+  <link name="upper_arm_link">
+    <inertial>
+      <origin xyz="-0.000276 0.000684 0.122036" rpy="0 0 0"/>
+      <mass value="0.244660"/>
+      <inertia ixx="3.753267e-04" ixy="-4.617825e-07" ixz="-4.225116e-06"
+               iyy="3.841500e-04" iyz="-1.940847e-05" izz="7.667366e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.044204 0.003000 -0.109408" rpy="1.570796 0.383972 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/upper_arm_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_upper_arm_link">
+        <color rgba="0.88 0.90 0.93 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.044204 0.003000 -0.109408" rpy="1.570796 0.383972 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/upper_arm_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="j2_shoulder" type="revolute">
+    <parent link="shoulder_link"/>
+    <child link="upper_arm_link"/>
+    <origin xyz="0.000000 -0.003000 0.055200" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-1.57" upper="1.57" effort="5.5" velocity="20.0"/>
+    <dynamics damping="0.05" friction="0.04"/>
+  </joint>
+
+  <link name="forearm_link">
+    <inertial>
+      <origin xyz="0.111199 -0.005494 0.000278" rpy="0 0 0"/>
+      <mass value="0.234193"/>
+      <inertia ixx="6.255537e-05" ixy="1.725263e-07" ixz="4.317404e-06"
+               iyy="3.121311e-04" iyz="-5.863997e-09" izz="3.067426e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.007578 0.023000 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/forearm_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_forearm_link">
+        <color rgba="0.86 0.88 0.91 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.007578 0.023000 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/forearm_link.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="j3_elbow" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="forearm_link"/>
+    <origin xyz="0.000000 -0.020000 0.135000" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-2.09" upper="2.09" effort="5.5" velocity="20.0"/>
+    <dynamics damping="0.05" friction="0.04"/>
+  </joint>
+
+  <link name="wrist_gripper">
+    <inertial>
+      <origin xyz="0.039949 -0.000043 -0.000013" rpy="0 0 0"/>
+      <mass value="0.282520"/>
+      <inertia ixx="1.659819e-04" ixy="7.040507e-09" ixz="5.548237e-08"
+               iyy="1.974199e-04" iyz="8.299693e-07" izz="1.596278e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.138422 0.028500 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/wrist_gripper.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_wrist_gripper">
+        <color rgba="0.78 0.81 0.85 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.138422 0.028500 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/wrist_gripper.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="j4_roll" type="revolute">
+    <parent link="forearm_link"/>
+    <child link="wrist_gripper"/>
+    <origin xyz="0.146000 -0.005500 0.000000" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-2.97" upper="2.97" effort="5.5" velocity="20.0"/>
+    <dynamics damping="0.03" friction="0.03"/>
+  </joint>
+
+  <link name="pinion_link">
+    <inertial>
+      <origin xyz="0.003390 0.000000 0.000000" rpy="0 0 0"/>
+      <mass value="0.008089"/>
+      <inertia ixx="1.589090e-06" ixy="-1.406809e-24" ixz="1.614256e-23"
+               iyy="9.535296e-07" iyz="-4.058620e-24" izz="9.535296e-07"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.200422 0.028500 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/pinion.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_pinion">
+        <color rgba="0.91 0.55 0.17 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.200422 0.028500 -0.248257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/pinion.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="grip_pinion" type="revolute">
+    <parent link="wrist_gripper"/>
+    <child link="pinion_link"/>
+    <origin xyz="0.062000 0.000000 0.000000" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-0.6753" upper="0.6234" effort="1.6" velocity="20.0"/>
+    <dynamics damping="0.05" friction="0.06"/>
+  </joint>
+
+  <link name="jaw0_link">
+    <inertial>
+      <origin xyz="0.030456 -0.007893 0.005794" rpy="0 0 0"/>
+      <mass value="0.013898"/>
+      <inertia ixx="4.238205e-06" ixy="-1.978127e-06" ixz="1.590843e-06"
+               iyy="7.203426e-06" iyz="1.018554e-06" izz="6.446805e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.200422 0.028500 -0.211257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/jaw0.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_jaw0">
+        <color rgba="0.20 0.23 0.26 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.200422 0.028500 -0.211257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/jaw0.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="jaw0_slide" type="prismatic">
+    <parent link="wrist_gripper"/>
+    <child link="jaw0_link"/>
+    <origin xyz="0.062000 0.000000 -0.037000" rpy="0 0 0"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-0.0130" upper="0.0120" effort="80.0" velocity="0.5"/>
+    <mimic joint="grip_pinion" multiplier="0.01925" offset="0.0"/>
+    <dynamics damping="0.5" friction="0.02"/>
+  </joint>
+
+  <link name="jaw1_link">
+    <inertial>
+      <origin xyz="0.030456 0.007893 -0.005794" rpy="0 0 0"/>
+      <mass value="0.013898"/>
+      <inertia ixx="4.238205e-06" ixy="1.978127e-06" ixz="-1.590843e-06"
+               iyy="7.203426e-06" iyz="1.018554e-06" izz="6.446805e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.200422 0.028500 -0.285257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/jaw1.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="mat_jaw1">
+        <color rgba="0.20 0.23 0.26 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.200422 0.028500 -0.285257" rpy="1.570796 0.174533 0.000000"/>
+      <geometry>
+        <mesh filename="meshes/jaw1.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="jaw1_slide" type="prismatic">
+    <parent link="wrist_gripper"/>
+    <child link="jaw1_link"/>
+    <origin xyz="0.062000 0.000000 0.037000" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-0.0130" upper="0.0120" effort="80.0" velocity="0.5"/>
+    <mimic joint="grip_pinion" multiplier="0.01925" offset="0.0"/>
+    <dynamics damping="0.5" friction="0.02"/>
+  </joint>
+
+  <link name="tcp_link"/>
+  <joint name="tcp_fixed" type="fixed">
+    <parent link="wrist_gripper"/>
+    <child link="tcp_link"/>
+    <origin xyz="0.110500 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>

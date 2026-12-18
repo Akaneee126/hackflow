@@ -1,0 +1,1097 @@
+{
+  "robot_name": "A6_4Axis_PLA_Basic",
+  "source_assembly": "SW_4Axis_Final/A6_4Axis_PLA_Basic.SLDASM & A6_4Axis_PLA_Basic.step",
+  "total_components": 41,
+  "total_solids": 42,
+  "stl_coordinate_system": {
+    "frame": "SolidWorks / STEP Assembly World Frame (shared by ALL 8 STL files)",
+    "units": "mm",
+    "up_axis": "+Y",
+    "origin": "Base hub center on Y=0 reference plane; 6 foot pads rest on Y = -12.0 mm",
+    "pose": {
+      "alpha_deg": 112.0,
+      "beta_deg": 10.0,
+      "gamma_deg": 0.0,
+      "gripper_opening_mm": 56.0,
+      "description": "Current CAD assembly pose (upper arm tilted 22 deg backward from +Y toward -X, forearm tilted 10 deg upward from +X)"
+    },
+    "transform_to_mujoco_z_up_m": {
+      "formula": "X_mj = X_cad * 0.001, Y_mj = -Z_cad * 0.001, Z_mj = (Y_cad + 12.0) * 0.001",
+      "rotation_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "quat_wxyz": [
+        0.7071068,
+        0.7071068,
+        0.0,
+        0.0
+      ],
+      "rpy_xyz_rad": [
+        1.5707963,
+        0.0,
+        0.0
+      ],
+      "translation_m": [
+        0.0,
+        0.0,
+        0.012
+      ]
+    }
+  },
+  "joint_pivots_in_cad_mm": {
+    "base_table_center": [
+      0.0,
+      -12.0,
+      0.0
+    ],
+    "j1_yaw": [
+      0.0,
+      62.8,
+      0.0
+    ],
+    "j2_shoulder": [
+      0.0,
+      118.0,
+      3.0
+    ],
+    "j3_elbow": [
+      -50.5719,
+      243.1698,
+      23.0
+    ],
+    "j4_roll": [
+      93.21,
+      268.5225,
+      28.5
+    ],
+    "grip_pinion": [
+      154.2681,
+      279.2886,
+      28.5
+    ],
+    "jaw0_slide": [
+      160.6931,
+      242.8508,
+      28.5
+    ],
+    "jaw1_slide": [
+      147.8431,
+      315.7265,
+      28.5
+    ]
+  },
+  "mujoco_urdf_keyframes": {
+    "zero": {
+      "j1_yaw": 0.0,
+      "j2_shoulder": 0.0,
+      "j3_elbow": 0.0,
+      "j4_roll": 0.0,
+      "grip_pinion": 0.0,
+      "jaw0_slide": 0.0,
+      "jaw1_slide": 0.0
+    },
+    "cad_nominal": {
+      "j1_yaw": 0.0,
+      "j2_shoulder": 0.38397244,
+      "j3_elbow": -0.20943951,
+      "j4_roll": 0.0,
+      "grip_pinion": 0.0,
+      "jaw0_slide": 0.0,
+      "jaw1_slide": 0.0
+    }
+  },
+  "links": [
+    {
+      "group": 0,
+      "stl_file": "meshes/base_link.stl",
+      "link_name": "base_link",
+      "description": "底座、6条支撑腿、6只脚垫、J1 IM6014 电机外壳及尾端护罩",
+      "component_count": 16,
+      "solid_count": 17,
+      "triangle_count": 153432,
+      "file_size_bytes": 7667784,
+      "bbox_cad_mm": {
+        "min": [
+          -256.5,
+          -12.0,
+          -224.3442
+        ],
+        "max": [
+          256.5,
+          65.8,
+          224.3442
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          -0.2565,
+          -0.22434,
+          0.0
+        ],
+        "max": [
+          0.2565,
+          0.22434,
+          0.0778
+        ]
+      },
+      "components": [
+        {
+          "label": "Base",
+          "part": "B00_Hub2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "BaseCap",
+          "part": "B04_BaseCap",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "J1",
+          "part": "TM02_IM6014",
+          "solids": 2,
+          "t_cad_mm": [
+            0.0,
+            26.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg0",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot0",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg1",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot1",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg2",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot2",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg3",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot3",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg4",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot4",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Leg5",
+          "part": "B01_Leg2",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Foot5",
+          "part": "B02_Foot",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "label": "Guard1",
+          "part": "C02_IMguard",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            26.0,
+            0.0
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.855431,
+        "mass_solid_kg": 1.10262,
+        "ipos_m": [
+          0.000971,
+          0.000175,
+          0.034165
+        ],
+        "fullinertia_kg_m2": [
+          0.00315939,
+          0.00313348,
+          0.005625059,
+          1.517352e-05,
+          1.302297e-05,
+          3.25862e-06
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          0.0,
+          0.0,
+          0.012
+        ],
+        "quat_wxyz": [
+          0.7071068,
+          0.7071068,
+          0.0,
+          0.0
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 1,
+      "stl_file": "meshes/shoulder_link.stl",
+      "link_name": "shoulder_link",
+      "description": "肩部转接座、J2 抱箍盖、J2 RS05 电机及接线护罩",
+      "component_count": 4,
+      "solid_count": 4,
+      "triangle_count": 72758,
+      "file_size_bytes": 3635384,
+      "bbox_cad_mm": {
+        "min": [
+          -39.5,
+          62.8,
+          -41.0
+        ],
+        "max": [
+          39.5,
+          147.0,
+          29.0
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          -0.0395,
+          -0.029,
+          0.0748
+        ],
+        "max": [
+          0.0395,
+          0.041,
+          0.159
+        ]
+      },
+      "components": [
+        {
+          "label": "Shoulder",
+          "part": "A01_Shoulder",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            118.0,
+            -12.0
+          ]
+        },
+        {
+          "label": "Clamp-S",
+          "part": "A03_Cap",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            118.0,
+            -12.0
+          ]
+        },
+        {
+          "label": "J2",
+          "part": "TM01_RS05",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            118.0,
+            -27.5
+          ]
+        },
+        {
+          "label": "Guard2",
+          "part": "C01_RSguard",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            118.0,
+            -27.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.237011,
+        "mass_solid_kg": 0.272504,
+        "ipos_m": [
+          -0.0,
+          0.017027,
+          0.050313
+        ],
+        "fullinertia_kg_m2": [
+          0.0001206017,
+          0.0001188762,
+          8.203544e-05,
+          1.476498e-09,
+          -5.731927e-09,
+          -1.669647e-05
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          0.0,
+          0.0,
+          -0.0628
+        ],
+        "quat_wxyz": [
+          0.7071068,
+          0.7071068,
+          0.0,
+          0.0
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 2,
+      "stl_file": "meshes/upper_arm_link.stl",
+      "link_name": "upper_arm_link",
+      "description": "上臂桁架、肘部抱箍盖、J3 RS05 电机、护罩及 2 只理线夹",
+      "component_count": 6,
+      "solid_count": 6,
+      "triangle_count": 88502,
+      "file_size_bytes": 4422584,
+      "bbox_cad_mm": {
+        "min": [
+          -91.8057,
+          92.5069,
+          -21.0
+        ],
+        "max": [
+          25.4929,
+          272.1626,
+          26.0
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          -0.09181,
+          -0.026,
+          0.10451
+        ],
+        "max": [
+          0.02549,
+          0.021,
+          0.28416
+        ]
+      },
+      "components": [
+        {
+          "label": "Upper",
+          "part": "A02_Upper",
+          "solids": 1,
+          "t_cad_mm": [
+            0.0,
+            118.0,
+            3.0
+          ]
+        },
+        {
+          "label": "Clamp-E",
+          "part": "A03_Cap",
+          "solids": 1,
+          "t_cad_mm": [
+            -50.5719,
+            243.1698,
+            8.5
+          ]
+        },
+        {
+          "label": "J3",
+          "part": "TM01_RS05",
+          "solids": 1,
+          "t_cad_mm": [
+            -50.5719,
+            243.1698,
+            -7.5
+          ]
+        },
+        {
+          "label": "Guard3",
+          "part": "C01_RSguard",
+          "solids": 1,
+          "t_cad_mm": [
+            -50.5719,
+            243.1698,
+            -7.5
+          ]
+        },
+        {
+          "label": "Clip0",
+          "part": "C03_Clip",
+          "solids": 1,
+          "t_cad_mm": [
+            -34.3624,
+            147.2581,
+            8.5
+          ]
+        },
+        {
+          "label": "Clip1",
+          "part": "C03_Clip",
+          "solids": 1,
+          "t_cad_mm": [
+            -44.8514,
+            173.2192,
+            8.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.24466,
+        "mass_solid_kg": 0.286056,
+        "ipos_m": [
+          -0.000276,
+          0.000684,
+          0.122036
+        ],
+        "fullinertia_kg_m2": [
+          0.0003753267,
+          0.00038415,
+          7.667366e-05,
+          -4.617825e-07,
+          -4.225116e-06,
+          -1.940847e-05
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          -0.044204,
+          0.003,
+          -0.109408
+        ],
+        "quat_wxyz": [
+          0.6941152,
+          0.6941152,
+          0.1349223,
+          -0.1349223
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.383972,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 3,
+      "stl_file": "meshes/forearm_link.stl",
+      "link_name": "forearm_link",
+      "description": "前臂桁架、J4 RS05 电机、护罩及 2 只理线夹",
+      "component_count": 5,
+      "solid_count": 5,
+      "triangle_count": 85376,
+      "file_size_bytes": 4266284,
+      "bbox_cad_mm": {
+        "min": [
+          -76.0687,
+          217.6885,
+          3.1564
+        ],
+        "max": [
+          97.8929,
+          291.1329,
+          53.8436
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          -0.07607,
+          -0.05384,
+          0.22969
+        ],
+        "max": [
+          0.09789,
+          -0.00316,
+          0.30313
+        ]
+      },
+      "components": [
+        {
+          "label": "Forearm",
+          "part": "A04_Forearm",
+          "solids": 1,
+          "t_cad_mm": [
+            -50.5719,
+            243.1698,
+            23.0
+          ]
+        },
+        {
+          "label": "J4",
+          "part": "TM01_RS05",
+          "solids": 1,
+          "t_cad_mm": [
+            63.1734,
+            263.2262,
+            28.5
+          ]
+        },
+        {
+          "label": "Guard4",
+          "part": "C01_RSguard",
+          "solids": 1,
+          "t_cad_mm": [
+            63.1734,
+            263.2262,
+            28.5
+          ]
+        },
+        {
+          "label": "Clip2",
+          "part": "C03_Clip",
+          "solids": 1,
+          "t_cad_mm": [
+            -18.6612,
+            269.5112,
+            28.5
+          ]
+        },
+        {
+          "label": "Clip3",
+          "part": "C03_Clip",
+          "solids": 1,
+          "t_cad_mm": [
+            6.9438,
+            274.0261,
+            28.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.234193,
+        "mass_solid_kg": 0.267514,
+        "ipos_m": [
+          0.111199,
+          -0.005494,
+          0.000278
+        ],
+        "fullinertia_kg_m2": [
+          6.255537e-05,
+          0.0003121311,
+          0.0003067426,
+          1.725263e-07,
+          4.317404e-06,
+          -5.863997e-09
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          0.007578,
+          0.023,
+          -0.248257
+        ],
+        "quat_wxyz": [
+          0.704416,
+          0.704416,
+          0.0616284,
+          -0.0616284
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.174533,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 4,
+      "stl_file": "meshes/wrist_gripper.stl",
+      "link_name": "wrist_gripper",
+      "description": "腕部同轴转接座、夹爪驱动 RS05、八角导向主体、前盖板及护罩（不含活动齿轮与手指）",
+      "component_count": 5,
+      "solid_count": 5,
+      "triangle_count": 84694,
+      "file_size_bytes": 4232184,
+      "bbox_cad_mm": {
+        "min": [
+          88.2654,
+          224.4594,
+          -5.5
+        ],
+        "max": [
+          178.539,
+          334.9514,
+          62.5
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          0.08827,
+          -0.0625,
+          0.23646
+        ],
+        "max": [
+          0.17854,
+          0.0055,
+          0.34695
+        ]
+      },
+      "components": [
+        {
+          "label": "Wrist",
+          "part": "A06_Wrist",
+          "solids": 1,
+          "t_cad_mm": [
+            93.21,
+            268.5225,
+            28.5
+          ]
+        },
+        {
+          "label": "GripDrive",
+          "part": "TM01_RS05",
+          "solids": 1,
+          "t_cad_mm": [
+            119.7999,
+            273.211,
+            28.5
+          ]
+        },
+        {
+          "label": "Guide",
+          "part": "G01_Guide",
+          "solids": 1,
+          "t_cad_mm": [
+            154.2681,
+            279.2886,
+            28.5
+          ]
+        },
+        {
+          "label": "Shield",
+          "part": "G05_Shield",
+          "solids": 1,
+          "t_cad_mm": [
+            154.2681,
+            279.2886,
+            28.5
+          ]
+        },
+        {
+          "label": "GuardG",
+          "part": "C01_RSguard",
+          "solids": 1,
+          "t_cad_mm": [
+            119.7999,
+            273.211,
+            28.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.28252,
+        "mass_solid_kg": 0.35312,
+        "ipos_m": [
+          0.039949,
+          -4.3e-05,
+          -1.3e-05
+        ],
+        "fullinertia_kg_m2": [
+          0.0001659819,
+          0.0001974199,
+          0.0001596278,
+          7.040507e-09,
+          5.548237e-08,
+          8.299693e-07
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          -0.138422,
+          0.0285,
+          -0.248257
+        ],
+        "quat_wxyz": [
+          0.704416,
+          0.704416,
+          0.0616284,
+          -0.0616284
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.174533,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 5,
+      "stl_file": "meshes/pinion.stl",
+      "link_name": "pinion_link",
+      "description": "22T M1.75 主动驱动齿轮（G02_Pinion）",
+      "component_count": 1,
+      "solid_count": 1,
+      "triangle_count": 6544,
+      "file_size_bytes": 327284,
+      "bbox_cad_mm": {
+        "min": [
+          146.8845,
+          258.6945,
+          7.6417
+        ],
+        "max": [
+          168.7476,
+          301.8797,
+          49.3583
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          0.14688,
+          -0.04936,
+          0.27069
+        ],
+        "max": [
+          0.16875,
+          -0.00764,
+          0.31388
+        ]
+      },
+      "components": [
+        {
+          "label": "Pinion",
+          "part": "G02_Pinion",
+          "solids": 1,
+          "t_cad_mm": [
+            154.2681,
+            279.2886,
+            28.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.008089,
+        "mass_solid_kg": 0.014329,
+        "ipos_m": [
+          0.00339,
+          0.0,
+          0.0
+        ],
+        "fullinertia_kg_m2": [
+          1.58909e-06,
+          9.535296e-07,
+          9.535296e-07,
+          -1.406809e-24,
+          1.614256e-23,
+          -4.05862e-24
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          -0.200422,
+          0.0285,
+          -0.248257
+        ],
+        "quat_wxyz": [
+          0.704416,
+          0.704416,
+          0.0616284,
+          -0.0616284
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.174533,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 6,
+      "stl_file": "meshes/jaw0.stl",
+      "link_name": "jaw0_link",
+      "description": "下/左活动夹爪手指（G03_JawRack + G04_Pad）",
+      "component_count": 2,
+      "solid_count": 2,
+      "triangle_count": 3440,
+      "file_size_bytes": 172084,
+      "bbox_cad_mm": {
+        "min": [
+          151.7567,
+          234.1264,
+          18.0
+        ],
+        "max": [
+          227.8436,
+          299.9275,
+          54.7
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          0.15176,
+          -0.0547,
+          0.24613
+        ],
+        "max": [
+          0.22784,
+          -0.018,
+          0.31193
+        ]
+      },
+      "components": [
+        {
+          "label": "Rack0",
+          "part": "G03_JawRack",
+          "solids": 1,
+          "t_cad_mm": [
+            160.6931,
+            242.8508,
+            28.5
+          ]
+        },
+        {
+          "label": "Pad0",
+          "part": "G04_Pad",
+          "solids": 1,
+          "t_cad_mm": [
+            160.6931,
+            242.8508,
+            28.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.013898,
+        "mass_solid_kg": 0.02462,
+        "ipos_m": [
+          0.030456,
+          -0.007893,
+          0.005794
+        ],
+        "fullinertia_kg_m2": [
+          4.238205e-06,
+          7.203426e-06,
+          6.446805e-06,
+          -1.978127e-06,
+          1.590843e-06,
+          1.018554e-06
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          -0.200422,
+          0.0285,
+          -0.211257
+        ],
+        "quat_wxyz": [
+          0.704416,
+          0.704416,
+          0.0616284,
+          -0.0616284
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.174533,
+          0.0
+        ]
+      }
+    },
+    {
+      "group": 7,
+      "stl_file": "meshes/jaw1.stl",
+      "link_name": "jaw1_link",
+      "description": "上/右活动夹爪手指（G03_JawRack + G04_Pad）",
+      "component_count": 2,
+      "solid_count": 2,
+      "triangle_count": 3440,
+      "file_size_bytes": 172084,
+      "bbox_cad_mm": {
+        "min": [
+          147.0682,
+          260.7162,
+          2.3
+        ],
+        "max": [
+          215.5271,
+          329.6877,
+          39.0
+        ]
+      },
+      "bbox_mujoco_nominal_m": {
+        "min": [
+          0.14707,
+          -0.039,
+          0.27272
+        ],
+        "max": [
+          0.21553,
+          -0.0023,
+          0.34169
+        ]
+      },
+      "components": [
+        {
+          "label": "Rack1",
+          "part": "G03_JawRack",
+          "solids": 1,
+          "t_cad_mm": [
+            147.8431,
+            315.7265,
+            28.5
+          ]
+        },
+        {
+          "label": "Pad1",
+          "part": "G04_Pad",
+          "solids": 1,
+          "t_cad_mm": [
+            147.8431,
+            315.7265,
+            28.5
+          ]
+        }
+      ],
+      "zero_pose_inertia_35pct_pla": {
+        "mass_kg": 0.013898,
+        "mass_solid_kg": 0.02462,
+        "ipos_m": [
+          0.030456,
+          0.007893,
+          -0.005794
+        ],
+        "fullinertia_kg_m2": [
+          4.238205e-06,
+          7.203426e-06,
+          6.446805e-06,
+          1.978127e-06,
+          -1.590843e-06,
+          1.018554e-06
+        ]
+      },
+      "mesh_in_zero_body_transform": {
+        "pos_m": [
+          -0.200422,
+          0.0285,
+          -0.285257
+        ],
+        "quat_wxyz": [
+          0.704416,
+          0.704416,
+          0.0616284,
+          -0.0616284
+        ],
+        "rpy_xyz_rad": [
+          1.570796,
+          0.174533,
+          0.0
+        ]
+      }
+    }
+  ]
+}

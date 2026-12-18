@@ -4,9 +4,12 @@ Run: python -m hackflow.app   (env HACKFLOW_CAMERA overrides the camera spec in 
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import threading
+from uuid import uuid4
 from pathlib import Path
 
 import cv2
@@ -14,6 +17,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
+from dotenv import load_dotenv
 
 from . import calibration as cal_mod
 from . import perception, plan
@@ -24,6 +28,7 @@ from .safety import Safety, SafetyError, Stopped
 from .skills import Skills
 
 ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
 CFG = json.loads((ROOT / "config" / "default.json").read_text())
 CFG["stop_file"] = str(ROOT / CFG["stop_file"])
 
@@ -42,18 +47,40 @@ def load_calibration(shape) -> tuple[Calibration, bool]:
                        CFG["camera_height_mm"]), False
 
 
+class DetectionSettings(BaseModel):
+    threshold: float = CFG["diff_threshold"]
+    min_pct: float = 0.1
+    max_pct: float = 40
+
+    def detect(self, ref, cur):
+        return perception.detect(ref, cur, self.threshold, self.min_pct / 100, self.max_pct / 100)
+
+
 class State:
     def __init__(self):
         self.cam = open_camera(os.environ.get("HACKFLOW_CAMERA", CFG["camera"]))
+        self.camera_spec = os.environ.get("HACKFLOW_CAMERA", CFG["camera"])
+        self.camera_closed = False
         self.ref: np.ndarray | None = None
+        self.detection = DetectionSettings()
+        self.stats = None
+        from .local_detect import TrackManager
+        self.local_tracks = TrackManager()
+        self.local_confidence = 55
+        self.vision_lock = threading.Lock()
+        self.cancel = threading.Event()
+        self.sim_frame = None
         self.lock = threading.Lock()  # one command at a time
         self.status = "idle"
+        self.capture_paused = False
         self.last: dict = {}
         self.safety = Safety.from_config(CFG)
         frame = self.cam.read()
         self.frame_shape = frame.shape
         self.cal, self.calibrated = load_calibration(frame.shape)
         self.cal_points: list[dict] = []  # collected calibration point pairs
+        self.chess_preview = None
+        self.chess_stage = ""
         # HACKFLOW_ARM=mcu switches from FakeArm to the H7 motion controller over serial.
         self.real_arm = os.environ.get("HACKFLOW_ARM") == "mcu"
         if self.real_arm:
@@ -81,13 +108,16 @@ class State:
 
 app = FastAPI()
 S: State | None = None
+_init_lock = threading.Lock()
 
 
 def state() -> State:
     global S
-    if S is None:
-        S = State()
-    return S
+    # Concurrent initial requests must not open and finalize the same MVS device.
+    with _init_lock:
+        if S is None:
+            S = State()
+        return S
 
 
 def jpeg(img: np.ndarray, q: int = 85) -> bytes:
@@ -97,8 +127,54 @@ def jpeg(img: np.ndarray, q: int = 85) -> bytes:
     return buf.tobytes()
 
 
+def local_detections(s: State, img: np.ndarray, confidence: int | None = None):
+    """One shared YOLOX path for live preview and instruction planning."""
+    from . import local_detect
+    threshold = confidence or s.local_confidence
+    result = local_detect.recognize(img, threshold / 100)
+    tracked = s.local_tracks.update(result["objects"])
+    objs = {}
+    annotated = img.copy()
+    for item in tracked:
+        x1,y1,x2,y2=item["box"]
+        tid=item["track_id"]
+        contour=np.array([[[x1,y1]],[[x2,y1]],[[x2,y2]],[[x1,y2]]],dtype=np.int32)
+        rect=cv2.minAreaRect(contour)
+        pixel_center=tuple(map(float,item["center"]))
+        fill=np.zeros(img.shape[:2],np.uint8)
+        cv2.drawContours(fill,[contour],-1,255,-1)
+        color=tuple(cv2.mean(img,mask=fill)[:3])
+        objs[tid]=perception.Obj(tid,pixel_center,rect,float((x2-x1)*(y2-y1)),color,contour)
+        selected=s.last.get("target_id") == tid
+        ink=(0,255,0) if selected else (50,230,255)
+        cv2.rectangle(annotated,(x1,y1),(x2,y2),ink,4 if selected else 2)
+        cv2.drawMarker(annotated,item["center"],ink,cv2.MARKER_CROSS,22,3)
+        label=f"#{tid} {item['name']} {item['score']:.0%}"
+        pos=(x1+4,max(30,y1-6))
+        for col,thickness in [((0,0,0),6),(ink,2)]:
+            cv2.putText(annotated,label,pos,cv2.FONT_HERSHEY_SIMPLEX,.8,col,thickness)
+        item["selected"]=selected
+    result["objects"]=tracked
+    result["annotated"]=annotated
+    result["object_map"]=objs
+    return result
+
+
 class Command(BaseModel):
+    simulate: bool = False
     text: str
+
+
+QUESTION_INTENT = re.compile(
+    r"(什么(?:牌子|品牌|颜色|东西)|是什么|哪(?:个|只|瓶|种)|"
+    r"(?:看得出|看出|能看清|认得出|叫(?:什么|啥)|多大|多高|在哪里|是什么样))")
+ACTION_INTENT = re.compile(r"(?:抓|拿|取|递|给我|扔|丢|放到|放进|放在|移动|指向|指一下|挑一瓶)")
+
+
+def is_visual_question(text: str) -> bool:
+    # A trailing question mark is conversational punctuation, not proof this is
+    # a pure question. Explicit manipulation verbs take precedence.
+    return bool(QUESTION_INTENT.search(text)) and not bool(ACTION_INTENT.search(text))
 
 
 def synthetic_obj(t: plan.FallbackTarget, shape) -> perception.Obj:
@@ -124,7 +200,7 @@ def make_verifier(s: "State"):
 
     def verify(obj: perception.Obj) -> bool:
         cur = s.cam.read()
-        objs = perception.detect(s.ref, cur, CFG["diff_threshold"])
+        objs = s.detection.detect(s.ref, cur)
         return all((o.center[0] - obj.center[0]) ** 2 + (o.center[1] - obj.center[1]) ** 2 > 40 ** 2
                    for o in objs)
     return verify
@@ -136,19 +212,155 @@ def index():
 
 
 @app.get("/api/frame")
-def frame():
+def frame(mask: bool = False):
     s = state()
+    if s.cam is None:
+        raise HTTPException(409, "相机已释放，请点击开始采集")
+    if s.capture_paused:
+        raise HTTPException(409, "camera capture paused")
     cur = s.cam.read()
-    out = perception.annotate(cur, perception.detect(s.ref, cur, CFG["diff_threshold"])) \
-        if s.ref is not None else cur
+    ref, cfg = s.ref, s.detection
+    out = cur
+    if ref is not None:
+        fg = perception.diff_mask(ref, cur, cfg.threshold)
+        objs, small, large = perception.analyze_mask(fg, cur, cfg.min_pct / 100, cfg.max_pct / 100)
+        if ref is s.ref and cfg is s.detection:
+            s.stats = {"objects": [o.brief() for o in objs], "small": small, "large": large,
+                       "foreground": round(100 * cv2.countNonZero(fg) / fg.size, 2)}
+        out = fg if mask else perception.annotate(cur, objs)
     return Response(jpeg(out), media_type="image/jpeg")
+
+
+@app.get("/api/recognize")
+def recognize_frame(confidence: int = 55):
+    from . import local_detect
+    s = state()
+    if s.cam is None:
+        raise HTTPException(409, "相机已释放，正在等待重新连接")
+    if s.capture_paused:
+        raise HTTPException(409, "采集已暂停")
+    if not 10 <= confidence <= 95:
+        raise HTTPException(400, "置信度须在 10% 至 95% 之间")
+    if not local_detect.MODEL.is_file():
+        raise HTTPException(503, "缺少 models/yolox_s.onnx，请安装识别模型")
+    try:
+        with s.vision_lock:
+            s.local_confidence = confidence
+            result = local_detections(s, s.cam.read(), confidence)
+    except cv2.error as exc:
+        raise HTTPException(503, "模型运行失败，请检查模型文件和 OpenCV 版本") from exc
+    result.pop("object_map",None)
+    result["frame"] = base64.b64encode(jpeg(result.pop("annotated"))).decode()
+    return result
 
 
 @app.post("/api/ref")
 def capture_ref():
     s = state()
-    s.ref = s.cam.read()
+    if s.cam is None:
+        raise HTTPException(409, "相机已释放，请先开始采集")
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "任务执行中，暂时不能重拍参考")
+    try:
+        if s.capture_paused:
+            raise HTTPException(409, "请先开始采集")
+        s.ref = s.cam.read().copy()
+        s.stats = None
+    finally:
+        s.lock.release()
     return {"ok": True}
+
+
+@app.post("/api/detection")
+def set_detection(cfg: DetectionSettings):
+    if not (0 < cfg.threshold <= 255 and 0 < cfg.min_pct < cfg.max_pct <= 100):
+        raise HTTPException(400, "阈值须大于 0 且不超过 255，面积须满足 0 < 最小值 < 最大值 ≤ 100%")
+    s = state()
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "任务执行中，暂时不能更改检测参数")
+    try:
+        s.detection = cfg
+        s.stats = None
+        return cfg
+    finally:
+        s.lock.release()
+
+@app.post("/api/camera/stop")
+def camera_stop():
+    s = state(); s.capture_paused = True; s.cam.pause()
+    return {"paused": True}
+
+@app.post("/api/camera/start")
+def camera_start():
+    s = state()
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "任务执行中，请稍后重试")
+    try:
+        if s.camera_closed or s.cam is None:
+            s.cam = open_camera(s.camera_spec)
+            frame = s.cam.read()
+            if frame.shape != s.frame_shape:
+                s.frame_shape = frame.shape
+                s.cal, s.calibrated = load_calibration(frame.shape)
+                s.skills.cal = s.cal
+            s.camera_closed = False
+        s.cam.resume()
+        s.capture_paused = False
+        return {"paused": False, "reopened": True}
+    except Exception as e:
+        s.capture_paused = True
+        raise HTTPException(503, f"相机重新连接失败：{e}") from e
+    finally:
+        s.lock.release()
+
+
+@app.post("/api/camera/release")
+def camera_release():
+    s = state()
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "任务执行中，暂不能释放相机")
+    try:
+        if s.cam is not None:
+            s.cam.close()
+        s.cam = None
+        s.camera_closed = True
+        s.capture_paused = True
+        return {"released": True}
+    finally:
+        s.lock.release()
+
+
+def shutdown_camera():
+    global S
+    if S is not None and S.cam is not None:
+        try:
+            S.cam.close()
+        finally:
+            S.cam = None
+            S.camera_closed = True
+
+
+app.router.add_event_handler("shutdown", shutdown_camera)
+
+@app.get("/api/camera/settings")
+def camera_settings():
+    s = state()
+    out = s.cam.get_settings() if hasattr(s.cam, "get_settings") else {}
+    if hasattr(s.cam, "runtime_fps"): out["RuntimeFPS"] = round(s.cam.runtime_fps(), 1)
+    if hasattr(s.cam, "diagnostics"): out["Diagnostics"] = s.cam.diagnostics()
+    return out
+
+@app.post("/api/camera/settings")
+def camera_settings_set(body: dict):
+    s = state()
+    if not hasattr(s.cam, "set_settings"):
+        raise HTTPException(400, "camera settings are available for MVS cameras only")
+    try:
+        out = s.cam.set_settings(body.get("exposure_us"), body.get("gain_db"), body.get("fps"))
+        if hasattr(s.cam, "runtime_fps"): out["RuntimeFPS"] = round(s.cam.runtime_fps(), 1)
+        return out
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 class CalPoint(BaseModel):
@@ -156,6 +368,35 @@ class CalPoint(BaseModel):
     py: float
     x: float
     y: float
+
+class BoardSize(BaseModel):
+    cols: int
+    rows: int
+
+
+class ChessboardCal(BoardSize):
+    square_mm: float
+    origin_x: float
+    origin_y: float
+    preview_id: str | None = None
+
+
+@app.get("/api/cal/distance")
+def cal_distance(ax: float, ay: float, bx: float, by: float, width: int, height: int):
+    s = state()
+    if not s.calibrated:
+        raise HTTPException(409, "请先完成平面标定")
+    cal = s.cal
+    if (height, width) != s.frame_shape[:2] or tuple(cal.center_px) != (width / 2, height / 2):
+        raise HTTPException(409, "画面尺寸与标定不一致，请重新标定")
+    if not (0 <= ax < width and 0 <= bx < width and 0 <= ay < height and 0 <= by < height):
+        raise HTTPException(400, "请在画面内选点")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a, b = cal.to_arm((ax, ay)), cal.to_arm((bx, by))
+        distance = float(np.hypot(b[0] - a[0], b[1] - a[1]))
+    if not np.isfinite(distance) or distance == 0:
+        raise HTTPException(400, "请重新选择两个不同的有效点")
+    return {"distance_mm": distance, "a": a, "b": b}
 
 
 @app.get("/api/cal/points")
@@ -198,17 +439,130 @@ def cal_fit():
     return {"ok": True, "rms_mm": round(rms, 2), "count": len(px),
             "warning": "RMS > 5mm: redo calibration (check points, camera moved?)" if rms > 5 else None}
 
+@app.get("/api/cal/progress")
+def chess_progress():
+    return {"stage": state().chess_stage}
+
+
+def detect_board(s, p):
+    s.chess_preview = None
+    if not (3 <= p.cols <= 30 and 3 <= p.rows <= 30):
+        raise HTTPException(400, "内角点行列数必须为 3 到 30 的整数")
+    if s.capture_paused:
+        raise HTTPException(409, "采集已暂停，请先开始采集")
+    s.chess_stage = "读取相机画面"
+    img = s.cam.read()
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    lo, hi = np.percentile(gray[::4, ::4], [1, 99])
+    info = f"亮度 {gray.mean():.0f}/255 · 灰度范围 P1–P99 {lo:.0f}–{hi:.0f}"
+    if hi - lo < 12:
+        tip = ("画面过暗，请检查镜头遮挡、补光或增加曝光" if hi < 40 else
+               "画面过亮，请降低曝光" if lo > 215 else "对比度过低，请调整对焦和照明")
+        raise HTTPException(400, f"{info}。{tip}")
+    pattern = (p.cols, p.rows)
+    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
+    s.chess_stage = f"{info} · 原图检测 {p.cols}×{p.rows}"
+    ok, corners = cv2.findChessboardCorners(gray, pattern, flags=flags | cv2.CALIB_CB_FAST_CHECK)
+    if ok:
+        cv2.cornerSubPix(gray, corners, (4, 4), (-1, -1),
+                         (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, .01))
+    else:
+        s.chess_stage = f"{info} · 高精度搜索 {p.cols}×{p.rows}"
+        ok, corners = cv2.findChessboardCornersSB(
+            gray, pattern, flags=cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY)
+    if not ok:
+        s.chess_stage = f"{info} · 增强局部对比度"
+        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+        ok, corners = cv2.findChessboardCornersSB(enhanced, pattern, flags=cv2.CALIB_CB_NORMALIZE_IMAGE)
+    if not ok:
+        s.chess_stage = f"{info} · 核对方格数与内角点数"
+        for d in (-1, 1):
+            c, r = p.cols + d, p.rows + d
+            if 3 <= min(c, r) and max(c, r) <= 30 and cv2.findChessboardCornersSB(gray, (c, r))[0]:
+                raise HTTPException(400, f"{info}。检测到 {c}×{r} 内角点，请核对后修改行列数")
+        raise HTTPException(400, f"{info}。未找到 {p.cols}×{p.rows} 内角点。请检查行列数、对焦、反光和四周白边，确保棋盘完整入镜")
+    # OpenCV may return the same board in reverse order.
+    grid = corners.reshape(p.rows, p.cols, 2)
+    if grid[:, 0, 0].mean() > grid[:, -1, 0].mean():
+        grid = grid[:, ::-1]
+    if grid[0, :, 1].mean() > grid[-1, :, 1].mean():
+        grid = grid[::-1]
+    return img, grid.copy(), info
+
+
+@app.post("/api/cal/chessboard/preview")
+def preview_board(p: BoardSize):
+    return run_board(p)
+
+
+@app.post("/api/cal/chessboard")
+def cal_chessboard(p: ChessboardCal):
+    return run_board(p)
+
+
+def run_board(p: BoardSize):
+    preview = not isinstance(p, ChessboardCal)
+    s = state()
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "设备忙，请等待当前任务完成")
+    try:
+        pattern = (p.cols, p.rows)
+        if not preview and p.preview_id:
+            cached = s.chess_preview
+            if not cached or cached[:2] != (p.preview_id, pattern):
+                raise HTTPException(409, "预览已失效，请重新检测")
+            _, _, img, grid, info = cached
+        else:
+            img, grid, info = detect_board(s, p)
+        pts = grid.reshape(-1, 2)
+        if preview:
+            token = uuid4().hex
+            out = img.copy()
+            cv2.drawChessboardCorners(out, pattern, pts.reshape(-1, 1, 2), True)
+            for label, point in zip(("O", "+X", "+Y"), (pts[0], grid[0,-1], grid[-1,0])):
+                pos = tuple(point.astype(int))
+                for color, width in [((0,0,0), 6), ((0,255,255), 2)]:
+                    cv2.putText(out, label, pos, cv2.FONT_HERSHEY_SIMPLEX, 1, color, width)
+            s.chess_preview = (token, pattern, img, grid, info)
+            return {"preview_id": token, "info": info, "count": len(pts),
+                    "image": base64.b64encode(jpeg(out)).decode()}
+        if not np.isfinite([p.square_mm, p.origin_x, p.origin_y]).all() or p.square_mm <= 0:
+            raise HTTPException(400, "请检查原点坐标和方格边长")
+        s.chess_stage = "拟合并检查误差"
+        points = [{"px": float(q[0]), "py": float(q[1]),
+                   "x": p.origin_x + j * p.square_mm, "y": p.origin_y + i * p.square_mm}
+                  for i, row in enumerate(grid) for j, q in enumerate(row)]
+        h, w = img.shape[:2]
+        cal, rms = cal_mod.fit(pts, [(q["x"], q["y"]) for q in points],
+                               (w / 2, h / 2), CFG["camera_height_mm"])
+        if not np.isfinite(rms) or rms > 5:
+            raise HTTPException(400, f"RMS {rms:.2f} mm，拟合不可靠，未保存")
+        cal.save(ROOT / CFG["calibration_file"])
+        s.cal = s.skills.cal = cal
+        s.calibrated = True
+        s.cal_points = points
+        s.chess_preview = None
+        return {"ok": True, "count": len(pts), "pattern": pattern, "rms_mm": round(rms, 2), "warning": None}
+    except (ValueError, RuntimeError, cv2.error, OSError) as e:
+        raise HTTPException(400, f"标定失败 · {e}") from e
+    finally:
+        s.chess_stage = ""
+        s.lock.release()
+
 
 @app.get("/api/state")
 def get_state():
     s = state()
-    return {"status": s.status, "has_ref": s.ref is not None, "calibrated": s.calibrated,
+    return {"status": s.status, "camera": s.camera_spec, "has_ref": s.ref is not None, "calibrated": s.calibrated,
+            "capture_paused": s.capture_paused, "detection": s.detection, "stats": s.stats,
             "stopped": Path(CFG["stop_file"]).exists(), "last": s.last, "arm_log": s.arm_log[-12:]}
 
 
 @app.post("/api/stop")
 def stop():
     Path(CFG["stop_file"]).write_text("")
+    if S is not None:
+        S.cancel.set()
     return {"stopped": True}
 
 
@@ -228,45 +582,75 @@ def command(cmd: Command):
         raise HTTPException(409, "a command is already running")
     handed_off = False  # once the worker thread owns the lock, it releases it
     try:
+        s.cancel.clear()
+        s.last = {}
+        s.sim_frame = None
+        if s.cam is None or s.capture_paused:
+            raise HTTPException(409, "相机不可用")
         s.status = "planning"
-        cur = s.cam.read()
-        if s.ref is None:
-            # Fallback: no empty-table reference -> single VLM bbox decides target+action.
+        if is_visual_question(cmd.text):
             try:
-                t = plan.make_plan_fallback(s.get_vlm(), jpeg(cur), cmd.text)
-            except plan.PlanError as e:
+                answer = s.get_vlm()(
+                    "你是桌面机械臂管家，回答要毒舌、腹黑、机灵，有点幸灾乐祸但不伤人。用自然中文，先正面回答，再加一句短促挖苦。用户只是在询问图片，绝不规划或触发动作。看不清就诚实说明。",
+                    f"根据当前相机图片回答：{cmd.text}", jpeg(s.cam.read()))
+            except Exception as e:
                 s.status = "idle"
-                s.last = {"say": "我没看清，先不动。", "steps": [], "error": str(e), "mode": "fallback"}
+                s.last = {"say": "视觉问答服务暂不可用，连瓶子都审不出来，真是白忙一场。",
+                          "steps": [], "error": f"{type(e).__name__}: {e}", "mode": "visual_question"}
                 return s.last
-            p = plan.fallback_to_plan(t)
-            s.last = {"say": p.say, "steps": p.steps, "mode": "fallback",
-                      "target_name": t.name, "bbox": list(t.bbox_norm) if t.bbox_norm else None}
-            if not p.steps:
-                s.status = "idle"
-                return s.last
-            objs_map = {1: synthetic_obj(t, cur.shape)}
-            s.status = "running"
-            threading.Thread(target=run_steps, args=(s, p.steps, objs_map),
-                             daemon=True).start()
-            handed_off = True
+            s.last = {"say": answer.strip(), "steps": [], "mode": "visual_question"}
+            s.status = "idle"
             return s.last
-        objs = perception.detect(s.ref, cur, CFG["diff_threshold"])
+        # Planning consumes the same live YOLOX detections and persistent IDs shown
+        # in the preview. The empty-table diff remains available as a diagnostic view.
+        try:
+            with s.vision_lock:
+                found = local_detections(s, s.cam.read())
+            objs = found["object_map"]
+            annotated = found["annotated"]
+        except Exception as e:
+            s.status = "idle"
+            s.last = {"say": "实时物体识别暂不可用，先不执行动作。", "steps": [],
+                      "error": f"{type(e).__name__}: {e}", "mode": "yolo"}
+            return s.last
         if not objs:
             s.status = "idle"
-            s.last = {"say": "桌上没东西，我无事可做。", "steps": []}
+            s.last = {"say": "没找到可靠目标，先不动。", "steps": [], "mode": "yolo"}
             return s.last
         try:
-            p = plan.make_plan(s.get_vlm(), jpeg(perception.annotate(cur, objs)), cmd.text,
-                               {o.id for o in objs}, set(CFG["drop_zones_mm"]))
+            p = plan.make_plan(s.get_vlm(), jpeg(annotated), cmd.text,
+                               set(objs), set(CFG["drop_zones_mm"]))
         except plan.PlanError as e:
             s.status = "idle"
             s.last = {"say": "我没想明白，先不动。", "steps": [], "error": str(e)}
             return s.last
-        s.last = {"say": p.say, "steps": p.steps, "mode": "som"}
-        s.status = "running"
-        threading.Thread(target=run_steps, args=(s, p.steps, {o.id: o for o in objs}),
-                         daemon=True).start()
-        handed_off = True
+        except Exception as e:
+            s.status = "idle"
+            s.last = {"say": "视觉问答服务暂不可用，请检查 OpenAI 登录状态。",
+                      "steps": [], "error": f"{type(e).__name__}: {e}"}
+            return s.last
+        target_id = next((step.get("target") for step in p.steps
+                          if step.get("skill") in ("pick", "point")), None)
+        target = None
+        if target_id is not None:
+            item = next(o for o in found["objects"] if o["track_id"] == target_id)
+            step = next(v for v in p.steps if v["skill"] in ("pick", "point"))
+            target = describe_target(s, item, objs[target_id], step)
+        s.last = {"say": p.say, "steps": p.steps, "mode": "yolo",
+                  "target_id": target_id, "target": target,
+                  "execution": "仅生成计划，未执行机械臂动作"}
+        s.status = "plan_ready" if p.steps else "idle"
+        if cmd.simulate and p.steps:
+            if not target or not target["in_workspace"]:
+                s.status = "failed"
+                s.last["execution"] = "仿真拒绝执行 · 缺少目标或超出工作空间"
+            else:
+                s.status = "simulating"
+                s.last["execution"] = "规划成功 · 正在复核目标"
+                response = s.last.copy()
+                threading.Thread(target=run_simulation, args=(s, target, p.steps), daemon=True).start()
+                handed_off = True
+                return response
         return s.last
     except Exception:
         s.status = "idle"
@@ -274,6 +658,64 @@ def command(cmd: Command):
     finally:
         if not handed_off:
             s.lock.release()
+
+
+def describe_target(s, item, obj, step):
+    point = step["skill"] == "point"
+    xy = s.skills._xy(obj, 0 if point else step.get("height_mm"))
+    plane = s.cal.to_arm(obj.center)
+    z = CFG["z_mm"]["hover" if point else "pick"]
+    if not np.isfinite([*plane, *xy]).all():
+        raise HTTPException(400, "标定坐标无效")
+    try:
+        s.safety.check_point(*xy, z)
+        inside = True
+    except SafetyError:
+        inside = False
+    return {"id": item["track_id"], "name": item["name"], "score": item["score"],
+            "center_px": item["center"], "box_px": item["box"], "plane_xy_mm": plane,
+            "arm_xy_mm": xy, "z_mm": z, "in_workspace": inside,
+            "coordinate_status": "已加载标定文件" if s.calibrated else "尚未完成真实工作台标定"}
+
+
+@app.get("/api/simulation/frame")
+def simulation_frame():
+    frame = state().sim_frame
+    if frame is None:
+        raise HTTPException(404, "暂无仿真画面")
+    return Response(frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def run_simulation(s, target, steps):
+    import time
+    from .simulation import simulate
+
+    def report(label, rgb):
+        if s.cancel.is_set():
+            raise Stopped("已急停")
+        s.sim_frame = jpeg(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        s.last = dict(s.last, execution="MuJoCo · " + label, frame_id=uuid4().hex)
+        time.sleep(.1)
+
+    try:
+        s.safety.check_stop()
+        with s.vision_lock:
+            fresh = local_detections(s, s.cam.read())["objects"]
+        match = next((o for o in fresh if o["track_id"] == target["id"]), None)
+        if (not match or match["name"] != target["name"] or
+                np.linalg.norm(np.subtract(match["center"], target["center_px"])) > 15):
+            raise ValueError("目标已消失或移动，请重新规划")
+        measured = simulate(target["arm_xy_mm"], steps, CFG, s.safety, report)
+        s.safety.check_stop()
+        if s.cancel.is_set():
+            raise Stopped("已急停")
+        s.last = dict(s.last, execution="MuJoCo 执行成功", sim_xy_mm=measured)
+        s.status = "done"
+    except Exception as exc:
+        s.last = dict(s.last, execution=f"仿真执行失败 · {exc}", error=str(exc))
+        s.status = "halted" if isinstance(exc, Stopped) else "failed"
+    finally:
+        s.lock.release()
 
 
 def run_steps(s: State, steps, objs) -> None:

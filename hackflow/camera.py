@@ -10,11 +10,20 @@ import numpy as np
 
 
 class Camera:
+    def __init__(self):
+        self.paused = False
+
     def read(self) -> np.ndarray:
         raise NotImplementedError
 
     def close(self) -> None:
         pass
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
 
 
 class WebcamCamera(Camera):
@@ -25,13 +34,17 @@ class WebcamCamera(Camera):
     thread-safe, while the web app reads from several request threads.
     """
 
-    def __init__(self, index: int = 0, width: int = 1280, height: int = 720):
+    def __init__(self, index: int = 0, width: int = 1280, height: int = 720,
+                 mjpg: bool = False):
+        self.paused = False
         backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
         self.cap = cv2.VideoCapture(index, backend)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open webcam {index}")
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        if mjpg:
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self._lock = threading.Lock()
         self._frame: np.ndarray | None = None
         self._stop = threading.Event()
@@ -46,6 +59,9 @@ class WebcamCamera(Camera):
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            if self.paused:
+                time.sleep(0.05)
+                continue
             ok, frame = self.cap.read()
             if not ok:
                 time.sleep(0.05)
@@ -70,6 +86,7 @@ class ImageCamera(Camera):
     """Always returns the same image. For offline tests and demos."""
 
     def __init__(self, path: str):
+        self.paused = False
         img = cv2.imread(path)
         if img is None:
             raise RuntimeError(f"cannot read image {path}")
@@ -80,10 +97,15 @@ class ImageCamera(Camera):
 
 
 def open_camera(spec: str) -> Camera:
-    """spec: 'webcam:<index>' or 'image:<path>'. 'hik' is added on the NUC."""
+    """spec: webcam:<index>, cs016:<index>, hik:<index>, or image:<path>."""
     kind, _, arg = spec.partition(":")
     if kind == "webcam":
         return WebcamCamera(int(arg or 0))
+    if kind in ("cs016", "hik", "uvc"):
+        return WebcamCamera(int(arg or 1), width=1440, height=1080, mjpg=True)
+    if kind == "mvs":
+        from .mvs_camera import MvsCamera
+        return MvsCamera(int(arg or 0))
     if kind == "image":
         return ImageCamera(arg)
     raise ValueError(f"unknown camera spec: {spec}")

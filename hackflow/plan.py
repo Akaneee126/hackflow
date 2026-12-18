@@ -11,7 +11,7 @@ MAX_STEPS = 4
 # vlm_fn(system, user_text, jpeg_bytes) -> raw model text
 VlmFn = Callable[[str, str, bytes], str]
 
-SYSTEM = """你是桌面机械臂管家，说话毒舌但不伤人，一句话以内。
+SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔和乏味的“好的/这是”。用自然中文，一句话以内，先正面回答用户，再加一句短促挖苦。
 图片里的物体已用绿色轮廓和白底数字编号标出。根据用户指令，只输出一个 JSON，不要其他文字：
 {{"say": "一句吐槽或回应", "steps": [{{"skill": "...", ...}}]}}
 
@@ -22,7 +22,8 @@ SYSTEM = """你是桌面机械臂管家，说话毒舌但不伤人，一句话�
 - point: {{"skill":"point","target":编号}}  只指向不抓
 - wait: {{"skill":"wait","seconds":秒}}
 规则：pick 之后必须紧跟 place 或 handover；最多 {max_steps} 步；
-target 只能用图中出现的编号；没有合适的物体就 steps 留空并在 say 里说明。"""
+target 只能用图中出现的编号；没有合适的物体就 steps 留空并在 say 里说明。
+用户只是提问、询问物品名称/品牌/外观或闲聊时，必须只回答，steps 留空，绝不因此移动机械臂。"""
 
 
 class PlanError(ValueError):
@@ -95,14 +96,14 @@ def make_plan(vlm: VlmFn, jpeg: bytes, instruction: str, ids: set[int], zones: s
 # subtraction, so this is a fallback, not the primary path.
 # ---------------------------------------------------------------------------
 
-FALLBACK_SYSTEM = """你是桌面机械臂管家，说话毒舌但不伤人，一句话以内。
-这张图没有预先编号。根据用户指令找到目标物体，只输出一个 JSON，不要其他文字：
+FALLBACK_SYSTEM = """你是桌面机械臂管家，回答必须毒舌、腹黑、机灵，有点幸灾乐祸但不刻薄伤人。拒绝客服腔，用自然中文，一句话以内，先直接回应，再加一句短促挖苦。
+这张图没有预先编号。根据用户指令回答或找到目标，只输出一个 JSON，不要其他文字：
 {{"say": "一句吐槽或回应", "name": "目标物体名(没有目标则填空字符串)",
   "bbox": [x_min, y_min, x_max, y_max], "height_mm": 物体大致高度整数,
   "action": "handover|trash|point|none"}}
 bbox 使用 0..1000 归一化坐标（左上原点），必须紧贴物体外沿。
 action 含义：handover=递给用户，trash=扔进垃圾桶，point=只指一下，none=没找到合适物体。
-没有合适物体时 name 留空、bbox 留空数组、action 填 none。"""
+用户只是提问、询问物品名称/品牌/外观或闲聊时，只回答问题，name 留空、bbox 留空数组、action 填 none。没有合适物体时也填 none。提问绝不能触发机械臂动作。"""
 
 FALLBACK_ACTIONS = ("handover", "trash", "point", "none")
 

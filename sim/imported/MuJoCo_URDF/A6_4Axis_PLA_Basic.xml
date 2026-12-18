@@ -1,0 +1,173 @@
+<mujoco model="A6_4Axis_PLA_Basic">
+  <!--
+    A6_4Axis_PLA_Basic (J1 Unitree IM6014 + J2/J3/J4/Gripper 4x RobStride RS05)
+    - MuJoCo World Frame: Z-up, units in meters/kg/rad, table surface at Z = 0.000 m.
+    - STL Meshes (meshes/*.stl): Exported in CAD assembly frame (SolidWorks/STEP Y-up, mm,
+      current CAD assembly pose alpha=112 deg, beta=10 deg, gamma=0 deg, opening=56 mm).
+      Each visual geom maps its STL via scale="0.001 0.001 0.001" and exact (pos, quat)
+      into the link's zero-pose body frame.
+    - q = 0 ("zero" keyframe): Upper arm vertical (+Z), forearm horizontal (+X), opening 56 mm.
+    - "cad_nominal" keyframe (j2=+22 deg, j3=-12 deg): Reproduces exact CAD assembly pose.
+    - Inertial parameters: Exact B-Rep volume integration at 35% gyroid PLA (0.70 g/cm^3) + motor specs.
+  -->
+  <compiler angle="radian" meshdir="meshes" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"
+          cone="elliptic" impratio="5" noslip_iterations="3"/>
+
+  <asset>
+    <mesh name="base_link"      file="base_link.stl"      scale="0.001 0.001 0.001"/>
+    <mesh name="shoulder_link"  file="shoulder_link.stl"  scale="0.001 0.001 0.001"/>
+    <mesh name="upper_arm_link" file="upper_arm_link.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="forearm_link"   file="forearm_link.stl"   scale="0.001 0.001 0.001"/>
+    <mesh name="wrist_gripper"  file="wrist_gripper.stl"  scale="0.001 0.001 0.001"/>
+    <mesh name="pinion"         file="pinion.stl"         scale="0.001 0.001 0.001"/>
+    <mesh name="jaw0"           file="jaw0.stl"           scale="0.001 0.001 0.001"/>
+    <mesh name="jaw1"           file="jaw1.stl"           scale="0.001 0.001 0.001"/>
+
+    <material name="mat_base"     rgba="0.33 0.37 0.41 1"/>
+    <material name="mat_shoulder" rgba="0.86 0.88 0.91 1"/>
+    <material name="mat_upper"    rgba="0.88 0.90 0.93 1"/>
+    <material name="mat_forearm"  rgba="0.86 0.88 0.91 1"/>
+    <material name="mat_wrist"    rgba="0.78 0.81 0.85 1"/>
+    <material name="mat_pinion"   rgba="0.91 0.55 0.17 1"/>
+    <material name="mat_jaw"      rgba="0.20 0.23 0.26 1"/>
+  </asset>
+
+  <default>
+    <joint limited="true" solimplimit="0.95 0.99 0.001" solreflimit="0.01 1"/>
+    <geom condim="4" friction="0.45 0.005 0.0001" solref="0.005 1" solimp="0.95 0.99 0.001"/>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2"/>
+    </default>
+    <default class="collision">
+      <geom group="3" rgba="0.2 0.6 0.9 0.25"/>
+    </default>
+    <default class="foot_pad">
+      <geom type="cylinder" size="0.0165 0.0025" group="3"
+            friction="0.45 0.005 0.0001" rgba="0.15 0.18 0.20 0.4"/>
+    </default>
+    <default class="jaw_pad">
+      <geom type="box" group="3" condim="4" friction="0.45 0.01 0.002"
+            solref="0.004 1" solimp="0.95 0.995 0.0005" rgba="0.9 0.4 0.1 0.4"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- Group 0: Base (fixed to table at Z=0 by default; uncomment freejoint below for anti-tipping tests) -->
+    <body name="base_link" pos="0 0 0">
+      <!-- <freejoint name="base_free"/> -->
+      <inertial pos="0.000971 0.000175 0.034165" mass="0.855431" fullinertia="3.159390e-03 3.133480e-03 5.625059e-03 1.517352e-05 1.302297e-05 3.258620e-06"/>
+      <geom name="base_link_visual" class="visual" mesh="base_link" material="mat_base" pos="0.000000 0.000000 0.012000" quat="0.7071068 0.7071068 0.0000000 0.0000000"/>
+      <!-- Base collision primitives: central tower + 6 foot pads on R=0.240 m -->
+      <geom name="base_hub_col" class="collision" type="cylinder" pos="0 0 0.036" size="0.068 0.032"/>
+      <geom name="foot_pad_0" class="foot_pad" pos="-0.240000 -0.000000 0.0025"/>
+      <geom name="foot_pad_1" class="foot_pad" pos="-0.120000 -0.207846 0.0025"/>
+      <geom name="foot_pad_2" class="foot_pad" pos="0.120000 -0.207846 0.0025"/>
+      <geom name="foot_pad_3" class="foot_pad" pos="0.240000 -0.000000 0.0025"/>
+      <geom name="foot_pad_4" class="foot_pad" pos="0.120000 0.207846 0.0025"/>
+      <geom name="foot_pad_5" class="foot_pad" pos="-0.120000 0.207846 0.0025"/>
+
+      <!-- Group 1: Shoulder (J1 IM6014 yaw output at Z = +74.8 mm above table) -->
+      <body name="shoulder_link" pos="0.000000 0.000000 0.074800">
+        <joint name="j1_yaw" type="hinge" axis="0 0 1" range="-2.97 2.97"
+               armature="0.0045" damping="0.15" frictionloss="0.12"/>
+        <inertial pos="-0.000000 0.017027 0.050313" mass="0.237011" fullinertia="1.206017e-04 1.188762e-04 8.203544e-05 1.476498e-09 -5.731927e-09 -1.669647e-05"/>
+        <geom name="shoulder_link_visual" class="visual" mesh="shoulder_link" material="mat_shoulder" pos="0.000000 0.000000 -0.062800" quat="0.7071068 0.7071068 0.0000000 0.0000000"/>
+        <geom name="shoulder_col" class="collision" type="box" pos="0 0.005 0.042" size="0.038 0.034 0.038"/>
+
+        <!-- Group 2: Upper Arm (J2 RS05 pitch) -->
+        <body name="upper_arm_link" pos="0.000000 -0.003000 0.055200">
+          <joint name="j2_shoulder" type="hinge" axis="0 -1 0" range="-1.57 1.57"
+                 armature="0.0008" damping="0.05" frictionloss="0.04"/>
+          <inertial pos="-0.000276 0.000684 0.122036" mass="0.244660" fullinertia="3.753267e-04 3.841500e-04 7.667366e-05 -4.617825e-07 -4.225116e-06 -1.940847e-05"/>
+          <geom name="upper_arm_link_visual" class="visual" mesh="upper_arm_link" material="mat_upper" pos="-0.044204 0.003000 -0.109408" quat="0.6941152 0.6941152 0.1349223 -0.1349223"/>
+          <geom name="upper_arm_col" class="collision" type="capsule" fromto="0 -0.005 0 0 -0.005 0.135" size="0.026"/>
+
+          <!-- Group 3: Forearm (J3 RS05 pitch) -->
+          <body name="forearm_link" pos="0.000000 -0.020000 0.135000">
+            <joint name="j3_elbow" type="hinge" axis="0 -1 0" range="-2.09 2.09"
+                   armature="0.0008" damping="0.05" frictionloss="0.04"/>
+            <inertial pos="0.111199 -0.005494 0.000278" mass="0.234193" fullinertia="6.255537e-05 3.121311e-04 3.067426e-04 1.725263e-07 4.317404e-06 -5.863997e-09"/>
+            <geom name="forearm_link_visual" class="visual" mesh="forearm_link" material="mat_forearm" pos="0.007578 0.023000 -0.248257" quat="0.7044160 0.7044160 0.0616284 -0.0616284"/>
+            <geom name="forearm_col" class="collision" type="capsule" fromto="0 -0.005 0 0.135 -0.005 0" size="0.025"/>
+
+            <!-- Group 4: Wrist + Coaxial Gripper Body (J4 RS05 roll) -->
+            <body name="wrist_gripper" pos="0.146000 -0.005500 0.000000">
+              <joint name="j4_roll" type="hinge" axis="1 0 0" range="-2.97 2.97"
+                     armature="0.0008" damping="0.03" frictionloss="0.03"/>
+              <inertial pos="0.039949 -0.000043 -0.000013" mass="0.282520" fullinertia="1.659819e-04 1.974199e-04 1.596278e-04 7.040507e-09 5.548237e-08 8.299693e-07"/>
+              <geom name="wrist_gripper_visual" class="visual" mesh="wrist_gripper" material="mat_wrist" pos="-0.138422 0.028500 -0.248257" quat="0.7044160 0.7044160 0.0616284 -0.0616284"/>
+              <geom name="wrist_cyl_col" class="collision" type="cylinder" pos="0.026 0 0"
+                    quat="0.7071068 0 0.7071068 0" size="0.030 0.026"/>
+              <geom name="gripper_box_col" class="collision" type="box" pos="0.065 0 0" size="0.014 0.034 0.054"/>
+
+              <!-- Tool Center Point (TCP) midway between jaw pads (G04_Pad gripping center) -->
+              <site name="tcp_site" pos="0.110500 0 0" size="0.004" rgba="0.95 0.2 0.2 1"/>
+
+              <!-- Group 5: 22T M1.75 Active Pinion (GripDrive RS05) -->
+              <body name="pinion_link" pos="0.062000 0.000000 0.000000">
+                <joint name="grip_pinion" type="hinge" axis="1 0 0" range="-0.6753 0.6234"
+                       armature="0.0008" damping="0.05" frictionloss="0.06"/>
+                <inertial pos="0.003390 0.000000 0.000000" mass="0.008089" fullinertia="1.589090e-06 9.535296e-07 9.535296e-07 -1.406809e-24 1.614256e-23 -4.058620e-24"/>
+                <geom name="pinion_visual" class="visual" mesh="pinion" material="mat_pinion" pos="-0.200422 0.028500 -0.248257" quat="0.7044160 0.7044160 0.0616284 -0.0616284"/>
+              </body>
+
+              <!-- Group 6: Lower/Left Sliding Jaw Finger (jaw0 = G03_JawRack + G04_Pad) -->
+              <body name="jaw0_link" pos="0.062000 0.000000 -0.037000">
+                <joint name="jaw0_slide" type="slide" axis="0 0 -1" range="-0.0130 0.0120"
+                       damping="0.5" frictionloss="0.02"/>
+                <inertial pos="0.030456 -0.007893 0.005794" mass="0.013898" fullinertia="4.238205e-06 7.203426e-06 6.446805e-06 -1.978127e-06 1.590843e-06 1.018554e-06"/>
+                <geom name="jaw0_visual" class="visual" mesh="jaw0" material="mat_jaw" pos="-0.200422 0.028500 -0.211257" quat="0.7044160 0.7044160 0.0616284 -0.0616284"/>
+                <geom name="jaw0_finger_col" class="collision" type="box" pos="0.046 0 0" size="0.022 0.010 0.0055"/>
+                <geom name="jaw0_pad_col" class="jaw_pad" pos="0.048500 0.000000 0.007325" size="0.017500 0.009200 0.001675"/>
+              </body>
+
+              <!-- Group 7: Upper/Right Sliding Jaw Finger (jaw1 = G03_JawRack + G04_Pad) -->
+              <body name="jaw1_link" pos="0.062000 0.000000 0.037000">
+                <joint name="jaw1_slide" type="slide" axis="0 0 1" range="-0.0130 0.0120"
+                       damping="0.5" frictionloss="0.02"/>
+                <inertial pos="0.030456 0.007893 -0.005794" mass="0.013898" fullinertia="4.238205e-06 7.203426e-06 6.446805e-06 1.978127e-06 -1.590843e-06 1.018554e-06"/>
+                <geom name="jaw1_visual" class="visual" mesh="jaw1" material="mat_jaw" pos="-0.200422 0.028500 -0.285257" quat="0.7044160 0.7044160 0.0616284 -0.0616284"/>
+                <geom name="jaw1_finger_col" class="collision" type="box" pos="0.046 0 0" size="0.022 0.010 0.0055"/>
+                <geom name="jaw1_pad_col" class="jaw_pad" pos="0.048500 0.000000 -0.007325" size="0.017500 0.009200 0.001675"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="base_link"      body2="shoulder_link"/>
+    <exclude body1="shoulder_link"  body2="upper_arm_link"/>
+    <exclude body1="upper_arm_link" body2="forearm_link"/>
+    <exclude body1="forearm_link"   body2="wrist_gripper"/>
+    <exclude body1="wrist_gripper"  body2="pinion_link"/>
+    <exclude body1="wrist_gripper"  body2="jaw0_link"/>
+    <exclude body1="wrist_gripper"  body2="jaw1_link"/>
+    <exclude body1="pinion_link"    body2="jaw0_link"/>
+    <exclude body1="pinion_link"    body2="jaw1_link"/>
+  </contact>
+
+  <equality>
+    <!-- 22T M1.75 rack-and-pinion coupling: pitch radius RP = 0.01925 m -->
+    <joint joint1="jaw0_slide" joint2="grip_pinion" polycoef="0 0.01925 0 0 0"/>
+    <joint joint1="jaw1_slide" joint2="grip_pinion" polycoef="0 0.01925 0 0 0"/>
+  </equality>
+
+  <actuator>
+    <position name="act_j1"   joint="j1_yaw"      kp="40" kv="2.5" forcerange="-12 12"   ctrlrange="-2.97 2.97"/>
+    <position name="act_j2"   joint="j2_shoulder" kp="25" kv="1.2" forcerange="-5.5 5.5" ctrlrange="-1.57 1.57"/>
+    <position name="act_j3"   joint="j3_elbow"    kp="25" kv="1.2" forcerange="-5.5 5.5" ctrlrange="-2.09 2.09"/>
+    <position name="act_j4"   joint="j4_roll"     kp="12" kv="0.6" forcerange="-5.5 5.5" ctrlrange="-2.97 2.97"/>
+    <position name="act_grip" joint="grip_pinion" kp="10" kv="0.5" forcerange="-1.6 1.6" ctrlrange="-0.6753 0.6234"/>
+  </actuator>
+
+  <keyframe>
+    <!-- Zero pose: upper arm vertical (+Z), forearm horizontal (+X), opening 56 mm -->
+    <key name="zero"        qpos="0 0 0 0 0 0 0" ctrl="0 0 0 0 0"/>
+    <!-- CAD assembly nominal pose: alpha=112 deg (j2=+22 deg), beta=10 deg (j3=-12 deg), opening 56 mm -->
+    <key name="cad_nominal" qpos="0 0.38397244 -0.20943951 0 0 0 0" ctrl="0 0.38397244 -0.20943951 0 0"/>
+  </keyframe>
+</mujoco>

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -142,21 +143,23 @@ class TestCalEndpoints(unittest.TestCase):
         r = self.client.delete("/api/cal/points").json()
         self.assertEqual(r["count"], 0)
 
-    def test_fallback_end_to_end_without_ref(self):
+    def test_live_yolo_plan_without_reference_does_not_execute_fake_arm(self):
         self.cam.loaded = True
-        reply = json.dumps({"say": "左边那个，拿走。", "name": "蓝圆球",
-                            "bbox": [150, 420, 320, 710], "height_mm": 40, "action": "trash"})
+        reply = json.dumps({"say": "左边那个，拿走。", "steps": [
+            {"skill":"pick","target":1,"height_mm":40},
+            {"skill":"place","zone":"trash"}]})
         self.s.vlm = lambda *a: reply
-        r = self.client.post("/api/command", json={"text": "把左边那个扔掉"}).json()
-        self.assertEqual(r["mode"], "fallback")
+        objs = perception.detect(*scene())
+        item = {"track_id":1,"name":"蓝圆球","score":.9,"center":[150,300],"box":[110,260,190,340]}
+        with patch.object(appmod,"local_detections",return_value={
+                "objects":[item],"object_map":{1:objs[0]},"annotated":self.cam.cur}):
+            r = self.client.post("/api/command", json={"text": "把左边那个扔掉"}).json()
+        self.assertEqual(r["mode"], "yolo")
+        self.assertEqual(r["target"]["name"],"蓝圆球")
         self.assertEqual(r["steps"], [{"skill": "pick", "target": 1, "height_mm": 40.0},
                                       {"skill": "place", "zone": "trash"}])
-        for _ in range(100):
-            if self.s.status == "done":
-                break
-            import time as _t; _t.sleep(0.05)
-        self.assertEqual(self.s.status, "done")
-        self.assertIn(("grip", True), self.s.arm.log)
+        self.assertEqual(self.s.status,"plan_ready")
+        self.assertEqual(self.s.arm.log,[])
         self.assertFalse(self.s.lock.locked())
 
 
