@@ -12,11 +12,7 @@
   "stop_file": "STOP",
   "calibration_file": "config/calibration.json",
   "arm": {
-    "_note": "placeholders matching docs/HARDWARE.md step 4-5; replace with measured values",
-    "link1_mm": 200,
-    "link2_mm": 180,
-    "tool_mm": 60,
-    "base_height_mm": 80,
+    "_note": "Geometry and joint limits come from the A6 URDF via hackflow.kinematics.A6. Motor zero and direction require bench calibration.",
     "mcu_port": "/dev/ttyUSB0",
     "mcu_baud": 115200,
     "motors": {

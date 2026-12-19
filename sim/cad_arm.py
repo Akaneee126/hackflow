@@ -1,12 +1,12 @@
 """A6 CAD simulation only. Cartesian inputs are millimetres in the MJCF world."""
-from math import acos, atan2, cos, pi, sin, sqrt
+from math import pi
 from pathlib import Path
 
 import mujoco as mj
 import numpy as np
 
 SCENE = Path(__file__).resolve().parent / "imported/MuJoCo_URDF/scene.xml"
-JOINTS = ("j1_yaw", "j2_shoulder", "j3_elbow", "j4_roll")
+from hackflow.kinematics import A6, AXES, JOINTS, solutions
 
 
 class CadArm:
@@ -19,6 +19,9 @@ class CadArm:
         controls = m.actuator_ctrlrange[self.act]
         self.low = np.maximum(joints[:, 0], controls[:, 0])
         self.high = np.minimum(joints[:, 1], controls[:, 1])
+        if not (np.allclose(np.column_stack((self.low, self.high)), A6.limits)
+                and np.allclose([m.joint(n).axis for n in JOINTS], AXES)):
+            raise ValueError("A6 MJCF/URDF joint mismatch")
         mj.mj_resetDataKeyframe(m, self.data, m.key("cad_nominal").id)
         mj.mj_forward(m, self.data)
         self.probe = mj.MjData(m)
@@ -41,30 +44,9 @@ class CadArm:
         target = np.asarray(xyz_mm, dtype=float)
         if target.shape != (3,) or not np.isfinite(target).all():
             raise ValueError("invalid target")
-        m = self.model
-        x, y, z = target / 1000
-        shoulder = m.body("shoulder_link").pos + m.body("upper_arm_link").pos
-        elbow = m.body("forearm_link").pos
-        wrist = m.body("wrist_gripper").pos
-        a, b = elbow[2], wrist[0] + m.site("tcp_site").pos[0]
-        # J2 and J3 rotate about -Y. Their lateral offsets rotate only with yaw.
-        lateral = shoulder[1] + elbow[1] + wrist[1]
-        r2 = x*x + y*y - lateral*lateral
-        h = z - shoulder[2]
-        cosine = (r2 + h*h - a*a - b*b) / (2*a*b)
-        if r2 < -1e-14 or abs(cosine) > 1 + 1e-12:
-            raise ValueError("outside CAD reach (out of reach)")
-        angle = acos(np.clip(cosine, -1, 1))
         start = self.data.qpos[self.index]
-        candidates = []
-        for r in (sqrt(max(0, r2)), -sqrt(max(0, r2))):
-            yaw = atan2(y, x) - atan2(lateral, r)
-            for delta in (angle, -angle):
-                pitch = atan2(h, r) - atan2(b*sin(delta), a+b*cos(delta))
-                q = (np.array([yaw, pitch-pi/2, delta+pi/2]) + pi) % (2*pi) - pi
-                candidates.append(np.append(q, roll))
         errors = set()
-        for q in sorted(candidates, key=lambda v: np.linalg.norm(v-start)):
+        for q in solutions(*target, roll=roll, seed=start):
             try:
                 if not check_path:
                     # Cartesian tracking checks contacts on the live scene at every step.

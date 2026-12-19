@@ -9,7 +9,9 @@ import numpy as np
 if __package__:
     from .cad_arm import CadArm
 else:
-    from cad_arm import CadArm
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from sim.cad_arm import CadArm
 
 
 def main():

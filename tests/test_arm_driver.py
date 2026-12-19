@@ -5,7 +5,7 @@ import unittest
 from hackflow import kinematics, mcu_protocol
 from hackflow.arm import CartesianArm, SerialMcuArm
 
-G = kinematics.ArmGeometry(link1_mm=200, link2_mm=180, tool_mm=60, base_height_mm=80)
+G = kinematics.A6
 
 
 class TestKinematics(unittest.TestCase):
@@ -16,25 +16,20 @@ class TestKinematics(unittest.TestCase):
             for got, want in zip(p, target):
                 self.assertAlmostEqual(got, want, delta=1e-6)
 
-    def test_elbow_up_geometry(self):
-        q = kinematics.inverse(200, 0, 60, G)
-        # elbow height vs the straight shoulder->wrist line: elbow must sit above it
-        ex = 200 * math.cos(q[1])
-        ez = G.base_height_mm + 200 * math.sin(q[1])
-        wx = 200 - 60 * math.cos(-math.pi / 2)
-        wz = 60 - G.base_height_mm - 60 * math.sin(-math.pi / 2)
-        t = ex / wx if wx else 0
-        line_z = G.base_height_mm + (wz - 0) * t
-        self.assertGreater(ez, line_z)
+    def test_zero_pose_and_offset(self):
+        self.assertEqual(kinematics.forward([0]*4), (256.5, -28.5, 265.0))
 
-    def test_tool_points_down(self):
+    def test_roll_preserves_tcp(self):
         q = kinematics.inverse(180, 40, 50, G)
-        self.assertAlmostEqual(q[1] + q[2] + q[3], -math.pi / 2, places=9)
+        self.assertAlmostEqual(q[3], math.pi/2)
+        self.assertEqual(kinematics.forward(q), kinematics.forward(q[:3]+[0]))
+        with self.assertRaises(ValueError):
+            kinematics.inverse(180, 40, 50, roll=3.0)
 
     def test_unreachable_rejected(self):
         with self.assertRaises(ValueError):
             kinematics.inverse(1000, 0, 0, G)
-        # wrist centre 5 mm from the shoulder axis: inside the |L1-L2| dead zone
+        # Inside the lateral offset radius.
         with self.assertRaises(ValueError):
             kinematics.inverse(5, 0, 20, G)
 

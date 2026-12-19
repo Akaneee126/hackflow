@@ -10,6 +10,35 @@ class CadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.arm = CadArm()
 
+    def test_shared_fk_ik_against_mjcf(self):
+        import mujoco as mj
+        from hackflow import kinematics as k
+        m = self.arm.model
+        d = mj.MjData(m)
+        low, high = np.array(k.A6.limits).T
+        samples = np.random.default_rng(42).uniform(low, high, (256, 4))
+        for q in (low, high, np.zeros(4), *samples):
+            d.qpos[self.arm.index] = q
+            mj.mj_forward(m, d)
+            tcp = d.site("tcp_site")
+            xyz = tcp.xpos * 1000
+            np.testing.assert_allclose(k.forward(q), xyz, atol=1e-8)
+            np.testing.assert_allclose(k.orientation(q), tcp.xmat.reshape(3, 3), atol=1e-10)
+            result = k.inverse(*xyz, roll=q[3], seed=q)
+            np.testing.assert_allclose(result, q, atol=1e-8)
+
+    def test_cartesian_driver_and_cad_choose_same_branch(self):
+        from unittest.mock import Mock
+        from hackflow.arm import CartesianArm
+        driver = Mock()
+        adapter = CartesianArm(driver)
+        cad = CadArm()
+        for pos in [(250,80,100), (250,-80,100), (300,0,100)]:
+            cad.data.qpos[cad.index] = adapter.joints
+            expected = cad.plan(pos)
+            adapter.move_to(*pos, speed=50)
+            np.testing.assert_allclose(driver.set_joints.call_args.args[0], expected)
+
     def test_zero_geometry(self):
         self.assertEqual(self.arm.model.nmesh, 8)
         np.testing.assert_allclose(self.arm.check(np.zeros(4)), [256.5, -28.5, 265])

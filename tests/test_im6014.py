@@ -5,10 +5,10 @@ from hackflow import im6014_protocol as p
 from hackflow.arm import HybridJointArm, Im6014Yaw
 
 
-def make_return(ratio=10.0, pos_rad=0.5, torque_nm=2.0, temp1=40, vol_v=48.0, err=0):
+def make_return(ratio=10.0, pos_rad=0.5, torque_nm=2.0, temp1=40, vol_v=48.0, err=0, motor=3, mode=1, timeout=False):
     f = bytearray(p.RET_LEN)
     f[0:2] = p.RET_HEADER
-    f[2] = (3 & 0x0F) | (1 << 4)  # id=3, status=FOC
+    f[2] = motor | mode << 4 | int(timeout) << 7
     struct.pack_into("<b", f, 3, temp1)
     f[4] = 55
     f[5] = int(vol_v * 2)
@@ -86,6 +86,9 @@ class T:
         self.written = []
         self.replies = list(replies or [])
 
+    def close(self):
+        self.closed = True
+
     def write(self, data):
         self.written.append(data)
 
@@ -95,7 +98,7 @@ class T:
 
 class TestIm6014Yaw(unittest.TestCase):
     def test_set_yaw_sends_foc_frame_and_parses_reply(self):
-        t = T([make_return(ratio=38.0)])
+        t = T([make_return(ratio=38.0, motor=0)])
         yaw = Im6014Yaw(t, motor_id=0, gear_ratio=38.0)
         yaw.set_yaw(0.25, 0.4)
         frame = t.written[-1]
@@ -109,39 +112,107 @@ class TestIm6014Yaw(unittest.TestCase):
         self.assertEqual(t.written[-1][2] & 0x70, 0)
 
 
-class FakeRs05s:
-    def __init__(self):
-        self.calls = []
-
-    def set_arm(self, joints3, gripper, speed_cap=0.0):
-        self.calls.append(("set_arm", list(joints3), gripper, speed_cap))
-
-    def home(self):
-        self.calls.append(("home",))
-
-    def stop(self):
-        self.calls.append(("stop",))
-
-    def status(self):
-        return {"ok": True}
-
-
 class TestHybrid(unittest.TestCase):
+    def build(self):
+        from tests.test_socketcan import Bus, motors
+        from hackflow.socketcan_arm import SocketCANArm, Axis, ROLES
+        self.t = T()
+        self.buses = {f"can{i}": Bus(i+1) for i in range(4)}
+        self.rs = SocketCANArm(motors(), host=253, opener=self.buses.__getitem__)
+        self.addCleanup(self.rs.close)
+        self.arm = HybridJointArm(Im6014Yaw(self.t, motor_id=3), self.rs)
+        self.axes = {r: Axis(0, 1, -1, 1, .4, .5) for r in ROLES}
+
+    def enable(self):
+        self.build()
+        self.t.replies = [make_return(38, mode=0), make_return(38)]
+        self.arm.enable(self.axes, watchdog_ticks=2000, yaw_zero=.1,
+                        yaw_direction=-1, yaw_limits=(-2, 2))
+
     def test_split_dispatch(self):
-        t = T()
-        yaw = Im6014Yaw(t, gear_ratio=38.0)
-        rs = FakeRs05s()
-        arm = HybridJointArm(yaw, rs)
-        arm.set_joints([0.7, -0.2, 0.3, 0.1], gripper=1.0, speed_cap=0.5)
-        # yaw frame went to the IM6014 transport with output angle 0.7 rad
-        pos_counts = struct.unpack_from("<i", t.written[-1], 8)[0]
-        expect = round(0.7 * 38.0 * 32768 / (2 * 3.141592653589793))
-        self.assertEqual(pos_counts, expect)
-        # the three pitch axes + gripper went to the RS05 set
-        self.assertEqual(rs.calls[0], ("set_arm", [-0.2, 0.3, 0.1], 1.0, 0.5))
-        arm.stop()
-        self.assertEqual(rs.calls[-1], ("stop",))
-        self.assertEqual(t.written[-1][2] & 0x70, 0)
+        from hackflow.rs05_protocol import Param
+        self.enable()
+        self.t.replies = [make_return(38), make_return(38), make_return(38, mode=0)]
+        self.arm.set_joints([.7, -.2, .3, .1], gripper=1., speed_cap=.5)
+        self.assertEqual(struct.unpack_from("<i", self.t.written[-1],8)[0],
+                         round(-.6*38*32768/(2*3.141592653589793)))
+        self.assertEqual(struct.unpack_from("<h", self.t.written[-1],6)[0], 0)
+        for bus, target in zip(self.buses.values(), [-.2,.3,.1,1.]):
+            self.assertAlmostEqual(struct.unpack("<f", bus.values[Param.LOC_REF])[0], target)
+        n = len(self.t.written)
+        self.assertEqual(self.arm.status()["state"], "enabled")
+        self.assertEqual(len(self.t.written), n)
+        self.arm.home()
+        self.arm.stop()
+        self.assertEqual(self.arm.status()["state"], "stopped")
+
+    def test_context_closes_all_devices(self):
+        self.enable()
+        self.t.replies = [make_return(38, mode=0)]
+        with self.arm:
+            self.t.in_waiting = 26
+            with self.assertRaisesRegex(OSError, "buffered"):
+                self.arm.home()
+        self.assertTrue(self.t.closed)
+        self.assertTrue(all(b.closed for b in self.buses.values()))
+        self.assert_stopped()
+
+    def test_yaw_faults(self):
+        for reply in [b"", bytes(26), make_return(38, err=1), make_return(38,motor=1),
+                      make_return(38, mode=0), make_return(38, timeout=True)]:
+            with self.subTest(reply=reply):
+                self.enable()
+                self.t.replies = [reply, make_return(38, mode=0)]
+                with self.assertRaises((OSError,ValueError)):
+                    self.arm.home()
+                self.assert_stopped()
+
+    def assert_stopped(self):
+        self.assertTrue(all(b.sent[-1] == 4 for b in self.buses.values()))
+        self.assertEqual(self.t.written[-1][2] & 0x70, 0)
+        self.assertEqual(self.arm.status()["state"], "fault")
+        with self.assertRaises(RuntimeError):
+            self.arm.home()
+
+    def test_can_faults(self):
+        for bus in range(4):
+            with self.subTest(bus=bus):
+                self.enable()
+                self.t.replies = [make_return(38), make_return(38,mode=0)]
+                self.buses[f"can{bus}"].failure = "offline"
+                with self.assertRaises(OSError):
+                    self.arm.home()
+                self.assert_stopped()
+                self.assertTrue(self.arm.status()["stop_errors"])
+
+    def test_invalid_target_before_yaw(self):
+        self.enable()
+        self.t.replies = [make_return(38, mode=0)]
+        with self.assertRaises(ValueError):
+            self.arm.set_joints([.1, .2, .3, 1.2], 0)
+        self.assertEqual(len(self.t.written), 3)
+        self.assert_stopped()
+
+    def test_stop_write_failure(self):
+        self.enable()
+        def disconnected(data):
+            raise OSError("port gone")
+        self.t.write = disconnected
+        with self.assertRaises(OSError):
+            self.arm.stop()
+        self.assertTrue(all(b.sent[-1] == 4 for b in self.buses.values()))
+
+    def test_startup_failure(self):
+        self.build()
+        with self.assertRaises(RuntimeError):
+            self.arm.home()
+        self.assertFalse(self.t.written)
+        self.t.replies = [make_return(38, mode=0), make_return(38, mode=0)]
+        self.buses["can2"].failure = "readback"
+        with self.assertRaises(ValueError):
+            self.arm.enable(self.axes, watchdog_ticks=2000, yaw_zero=0,
+                            yaw_direction=1, yaw_limits=(-2,2))
+        self.assert_stopped()
 
 
 if __name__ == "__main__":
