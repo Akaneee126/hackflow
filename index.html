@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101113">
+<title>Hackflow · 桌面机械臂管家 | 60 秒交互演示</title>
+<meta name="description" content="从一句“我渴了”到 A6 机械臂抓取递送。用一分钟看完桌面对话、决策、MuJoCo 物理仿真和两个饭局彩蛋。">
+<link rel="icon" href="logo.svg">
+<link rel="preload" href="media/desk.webp" as="image">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="./" aria-label="Hackflow 首页"><img src="logo.svg" alt="">Hackflow</a>
+    <span class="name">桌面机械臂管家</span>
+    <div class="tools">
+      <a href="console.html" class="ctrl" id="lab"><i data-i="terminal"></i>体验调试台</a>
+      <button type="button" class="ctrl" id="share" aria-label="分享演示"><i data-i="share"></i><span>分享演示</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section class="intro">
+    <div>
+      <div class="eyebrow" id="label"></div>
+      <h1 id="headline"></h1>
+    </div>
+    <button type="button" id="tour" class="toggle" aria-pressed="true">自动连播 <i></i></button>
+  </section>
+  <div class="stage">
+    <div id="visual">
+      <div id="desk">
+        <img src="media/desk.webp" alt="演示桌面上的瓶装水、苹果和杯子" draggable="false">
+        <div id="scan"></div>
+        <div id="boxes"></div>
+        <div class="badge"><i class="light"></i> CAM 01 <span>演示画面</span></div>
+        <div class="hud"></div>
+      </div>
+      <div id="brain" hidden></div>
+      <div id="simulation" hidden>
+        <video id="robot" preload="metadata" src="media/arm.mp4" poster="media/arm.jpg" muted playsinline></video>
+        <div class="badge"><i class="light"></i> MuJoCo <span>A6 物理仿真</span></div>
+        <div class="hud"></div>
+      </div>
+      <div id="toast" hidden></div>
+      <div id="fish" hidden></div>
+    </div>
+    <aside id="panel" aria-label="场景解说"></aside>
+  </div>
+  <section class="controls" aria-label="演示播放控制">
+    <button id="play" aria-label="暂停"></button>
+    <button id="next" aria-label="下一幕" title="下一幕"><i data-i="next"></i></button>
+    <output id="elapsed">00:00</output>
+    <input type="range" id="scrub" aria-label="播放进度" min="0" max="60" step="0.01" value="0">
+    <span id="total">01:00</span>
+    <button id="sound" aria-label="打开配乐" title="打开配乐"><i data-i="off"></i></button>
+    <button id="full" aria-label="全屏" title="全屏"><i data-i="full"></i></button>
+  </section>
+  <nav id="chapters" aria-label="选择演示章节"></nav>
+  <footer>
+    <span id="footnote">交互回放 · 预设对话与场景数据</span>
+    <a href="media/hackflow.mp4" id="film" download="Hackflow-60s.mp4"><i data-i="download"></i>下载 60 秒视频</a>
+  </footer>
+</main>
+<div id="notice" role="status" hidden></div>
+<dialog id="dialog">
+  <div class="row"><strong>分享演示</strong><button id="close" aria-label="关闭"><i data-i="close"></i></button></div>
+  <div id="links"></div>
+</dialog>
+<audio id="music" src="media/score.mp3" preload="none" loop></audio>
+<script src="trace.js"></script>
+<script src="motion.js"></script>
+<script src="art.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

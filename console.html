@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hackflow · 机械臂调试台 | 离线演示</title>
+<style>
+/* Keep the layout, card treatment and controls of static/index.html. */
+:root { --bg:#f4f7fb; --card:#fff; --ink:#172033; --muted:#617085; --line:#e5eaf2; --blue:#2563eb; --red:#dc2626 }
+* { box-sizing:border-box }
+body { font:14px/1.5 Inter,system-ui,"Microsoft YaHei",sans-serif; margin:0; background:var(--bg); color:var(--ink) }
+header,main { max-width:1500px; margin:auto; padding:18px 24px 8px }
+header,.row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+h1 { margin:0; font-size:21px }
+h1 span,a { color:var(--blue) }
+a { text-decoration:none; font-weight:600 }
+a:hover { text-decoration:underline }
+main { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(366px,.85fr); gap:18px; padding:12px 24px 24px; align-items:start }
+.card { background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:0 5px 20px #24324a0b; padding:14px; min-width:0 }
+.panel { display:flex; flex-direction:column; gap:12px; min-width:0 }
+button { padding:10px 13px; border:0; border-radius:8px; font-size:14px; cursor:pointer; background:var(--blue); color:#fff; font-weight:600 }
+button.ghost { background:#edf2f7; color:#334155 }
+button.warn { background:var(--red) }
+button:disabled { opacity:.48; cursor:default }
+button:enabled:hover { filter:brightness(.94) }
+button:focus-visible,input:focus-visible,a:focus-visible { outline:3px solid #70a6fb; outline-offset:2px }
+input[type=text] { padding:10px; border-radius:8px; border:1px solid #ccd5e1; background:#fff; color:var(--ink); font-size:16px; flex:1; min-width:0 }
+input[type=checkbox] { accent-color:var(--blue); vertical-align:middle }
+.hint { color:var(--muted); font-size:12px; font-weight:400 }
+.badge { font-size:13px; color:#1850b3; padding:7px 10px; border-radius:8px; background:#e5efff; font-weight:600 }
+.viewbox { position:relative; aspect-ratio:5/3; background:#edf2f7; border-radius:10px; overflow:hidden }
+img,svg,#marks { display:block; width:100%; height:100%; position:absolute; inset:0 }
+#marks button { position:absolute; padding:0; background:transparent; border:2px solid #4ade80; border-radius:6px; box-shadow:0 0 0 1px #0f172a55 }
+#marks span { position:absolute; top:-24px; left:-2px; white-space:nowrap; padding:3px 6px; font-size:12px; line-height:16px; border-radius:5px 5px 0 0; color:#092e24; background:#4ade80 }
+#marks .active { border-color:#ffbf28; box-shadow:0 0 0 1px #92400e88,0 0 0 5px #f59e0b35 }
+#marks .active span { background:#ffbf28; color:#38260a }
+#marks button:disabled { opacity:1 }
+#objects { display:grid; grid-template-columns:repeat(3,1fr); gap:8px }
+#objects button { text-align:left; line-height:1.7; padding:8px; background:#f7f9fc; color:var(--ink); border:1px solid var(--line) }
+#objects .active { background:#eff6ff; border-color:#96baff; color:#1745ab }
+#objects .hint { display:block; font-variant-numeric:tabular-nums }
+#objects button:disabled { opacity:1 }
+#quick { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px }
+#quick button { font-size:13px; padding:10px 0 }
+#quick .active { background:var(--blue); color:white }
+#say { font-size:18px; min-height:52px; font-weight:650; line-height:1.45 }
+#status { background:#eff6ff; padding:12px; border-radius:10px; line-height:1.8 }
+#status.halted { background:#fef2f2; color:#b91c1c }
+#execution { font-size:16px }
+#progress { height:5px; background:#dbeafe; border-radius:3px; margin-top:8px; overflow:hidden }
+#bar { width:0; height:100%; background:var(--blue) }
+#log { margin:0; padding:6px 10px; border-radius:8px; background:#f7f9fc; border:1px solid var(--line); color:#475569; font:12px/1.9 ui-monospace,Consolas,monospace; height:132px; overflow:auto; white-space:pre-wrap }
+#log div:last-child { color:#1745ab; font-weight:bold }
+#turns { overflow:auto; max-height:180px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
+#turns div { border-top:1px solid var(--line); padding:7px 0 }
+summary { cursor:pointer; font-weight:600 }
+#scene { background:#101d36; color:white; position:absolute; inset:0 }
+#scene text { font-family:system-ui,sans-serif }
+[hidden] { display:none!important }
+@media(max-width:930px){
+  header { padding:14px 14px 6px } main { grid-template-columns:1fr; gap:12px; padding:8px 14px 18px }
+  main,header { max-width:760px } .panel { gap:10px } #say { min-height:0 }
+}
+@media(max-width:560px){
+  h1 { font-size:17px } header { gap:6px } .badge { order:3; width:100%; font-size:12px }
+  header,main { padding-left:9px; padding-right:9px } .card { padding:10px }
+  #objects { gap:4px } #objects button { font-size:12px; padding:5px; line-height:1.6 }
+  #objects .hint { font-size:10px } #quick button { font-size:12px }
+  #marks span { font-size:10px; line-height:13px; padding:2px 4px; top:-19px }
+  #say { font-size:16px } .row { gap:6px } button { font-size:13px; padding:10px }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1><span>hackflow</span> · 机械臂调试台</h1>
+  <div class="badge">离线演示 · 预设指令 / FakeArm 回放</div>
+  <a href="./index.html">← 返回演示首页</a>
+</header>
+<main>
+  <section class="card panel">
+    <div class="row">
+      <strong id="viewTitle">桌面识别 · 3 件物品</strong>
+      <label id="toggleLabel"><input type="checkbox" id="showMarks" checked> 显示编号</label>
+      <button class="ghost" id="back" hidden>返回桌面</button>
+    </div>
+    <div class="viewbox">
+      <img src="./media/desk.webp" alt="示例桌面上从左到右摆放瓶装水、苹果和杯子">
+      <div id="marks"></div>
+      <div id="scene" hidden></div>
+    </div>
+    <div id="objects"></div>
+    <div class="hint" id="note">点选物品查看位置。像素值为物品中心，毫米值为演示标定换算的机械臂 XY 坐标。</div>
+  </section>
+  <section class="card panel">
+    <div class="row">
+      <strong>快捷指令</strong>
+      <label><input type="checkbox" id="readAloud"> 语音播报</label>
+    </div>
+    <div id="quick">
+      <button class="ghost" data-key="ask">我渴了</button>
+      <button class="ghost" data-key="delivery">递给我水</button>
+      <button class="ghost" data-key="tray">苹果入盘</button>
+      <button class="ghost" data-key="toast">碰杯</button>
+      <button class="ghost" data-key="fish">鱼头对准</button>
+    </div>
+    <form class="row" id="form">
+      <input type="text" id="cmd" aria-label="预设指令" maxlength="120" autocomplete="off" placeholder="试试「把那瓶水递给我」">
+      <button id="send" type="submit">发送</button>
+    </form>
+    <div class="hint" id="feedback" role="status" hidden></div>
+    <div class="row">
+      <button class="warn" id="stop">急停</button>
+      <button class="ghost" id="release" disabled>解除急停</button>
+      <button class="ghost" id="cancel" disabled>取消任务</button>
+    </div>
+    <div id="say" aria-live="polite">今天想让我帮你拿点什么？</div>
+    <div id="status">
+      <strong id="execution" role="status">等待指令</strong>
+      <div id="targetInfo">选择一条快捷指令，即可回放。</div>
+      <div id="steps" class="hint">演示使用本地记录，未连接真机。</div>
+      <div id="progress"><div id="bar"></div></div>
+    </div>
+    <div class="row"><strong>动作日志</strong><span class="hint" id="count">FakeArm</span></div>
+    <div id="log" tabindex="0">暂无动作</div>
+    <details>
+      <summary id="memoryState">本页对话 · 暂无记录</summary>
+      <div id="turns"></div>
+      <button id="clear" class="ghost">清空对话</button>
+    </details>
+  </section>
+</main>
+<script src="./trace.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const trace = window.HACKFLOW_TRACE;
+const controls = Array.from(document.querySelectorAll("[data-key]"));
+const candidates = trace.delivery.candidates;
+const originalNote = $("note").textContent;
+let timer = null, halted = false, running = false;
+function controlsState() {
+  $("feedback").hidden = true;
+  $("cancel").disabled = !running;
+  $("stop").disabled = halted;
+  $("release").disabled = !halted;
+  $("status").classList.toggle("halted", halted);
+  for (const el of [...controls, ...document.querySelectorAll("[data-id]"), $("back")])
+    el.disabled = running || halted;
+}
+function select(id) {
+  for (const b of document.querySelectorAll("[data-id]")) {
+    b.classList.toggle("active", +b.dataset.id === id);
+    b.setAttribute("aria-pressed", +b.dataset.id === id);
+  }
+}
+for (const item of candidates) {
+  const [x,y] = item.center_px;
+  const [w,h] = [[220,400],[178,182],[228,228]][item.id - 1];
+  const label = "#" + item.id + " " + item.name;
+  const box = document.createElement("button");
+  box.style.cssText = "left:"+(x-w/2)/10+"%;top:"+(y-h/2)/6+"%;width:"+w/10+"%;height:"+h/6+"%";
+  box.innerHTML = "<span>"+label+"</span>";
+  $("marks").append(box);
+  const info = document.createElement("button");
+  info.innerHTML = label+'<span class="hint">'+x+', '+y+' px</span><span class="hint">'+item.xy_mm.join(", ")+" mm</span>";
+  $("objects").append(info);
+  for (const el of [box,info]) {
+    el.dataset.id = item.id;
+    el.onclick = () => {
+      select(item.id);
+      $("note").textContent = label+"　图像中心 ("+x+", "+y+") px → 机械臂 XY ("+item.xy_mm.join(", ")+") mm";
+      $("cmd").value = item.id === 1 ? trace.delivery.command : item.id === 2 ? trace.tray.command : trace.toast.command;
+    };
+  }
+}
+$("showMarks").onchange = () => $("marks").hidden = !$("showMarks").checked;
+function desktop(target = 0) {
+  $("viewTitle").textContent = "桌面识别 · 3 件物品";
+  $("objects").hidden = $("toggleLabel").hidden = false;
+  $("back").hidden = $("scene").hidden = true;
+  $("marks").hidden = !$("showMarks").checked;
+  $("note").textContent = originalNote;
+  select(target);
+}
+$("back").onclick = () => desktop();
+
+function scene(key, index) {
+  const t = trace[key];
+  $("marks").hidden = $("objects").hidden = $("toggleLabel").hidden = true;
+  $("back").hidden = $("scene").hidden = false;
+  $("viewTitle").textContent = key === "toast" ? "碰杯 · 杯口高度跟随" : "鱼头对准 · 俯视图";
+  let art;
+  if (key === "toast") {
+    const i = Math.min(t.arm_cup_mm.length-1,index-4);
+    const a = i<0 ? null : t.arm_cup_mm[i];
+    const b = t.other_cup_mm[Math.max(0,i)];
+    function glass(x,z,color,label) {
+      const y = 335-1.65*z;
+      return '<g transform="translate('+x+' '+y+')" fill="'+color+'">'+
+        '<text y="-22" font-size="37" font-weight="bold">'+z+' mm</text>'+
+        '<path d="M-69 0h138l-14 158h-110z" fill-opacity=".14" stroke="'+color+'" stroke-width="5"/>'+
+        '<path d="M-58 50h116l-10 99h-96z" opacity=".66"/>'+
+        '<text y="210" font-size="28">'+label+'</text></g>';
+    }
+    const height = a ?? (index < 3 ? t.plan[1][3] : t.plan[3][3]);
+    art = '<path d="M360 '+(335-1.65*height)+'h170 M640 '+(335-1.65*b)+'h-170" stroke="#a1b3cb" stroke-dasharray="7,6" stroke-width="2"/>'
+      +glass(280,height,"#6ce7fc","机械臂")
+      +glass(720,b,"#ffc964","对方")
+      +'<text x="500" y="554" font-size="31">'+(a===null ? "准备碰杯" : "杯口相差 "+(b-a)+" mm · 第 "+(i+1)+" 次跟随")+"</text>";
+    $("note").textContent = "对方杯口采用演示曲线。对方压低时立即跟降，抬高时每步最多上升 "+t.max_step_mm+" mm，始终低至少 "+t.margin_mm+" mm。";
+  } else {
+    const angle = index >= t.plan.findIndex(op => op[0] === "rotate") ? t.rotation_deg : 0;
+    art = '<circle cx="450" cy="308" r="238" fill="#1e3358" stroke="#486084" stroke-width="3"/>'+
+      '<path d="M450 308H780M450 308L607 36" stroke="#82abc9" stroke-dasharray="10,8" stroke-width="3"/>'+
+      '<text x="685" y="64" font-size="33" fill="#ffc964">主宾</text>'+
+      '<g transform="translate(450 308) rotate('+(-angle)+')">'+
+      '<path d="M-74 0L-173 -65Q-146 0 -173 65Z" fill="#46b5de"/>'+
+      '<ellipse rx="129" ry="62" fill="#72dcf7"/><circle cx="86" cy="-13" r="10" fill="#112447"/>'+
+      '<path d="M-34 0L-70 27L-7 13Z" fill="#1592c6"/><path d="M48 -53Q9 0 48 53" stroke="#359cc6" stroke-width="5" fill="none"/></g>'+
+      '<text x="844" y="310" font-size="52" font-weight="bold">'+angle+'°</text>'+
+      '<text x="844" y="357" font-size="28">鱼头朝向</text>';
+    $("note").textContent = "从鱼身长轴计算与主宾方位的最小夹角。J4 转动 "+t.rotation_deg+"°，原位放下鱼，再将腕部归零。";
+  }
+  $("scene").innerHTML = '<svg viewBox="0 0 1000 600" text-anchor="middle" fill="white" aria-hidden="true">'+art+'</svg>';
+}
+
+const speech = window.speechSynthesis;
+function voice() {
+  return speech?.getVoices().find(v => v.localService && /^zh/i.test(v.lang));
+}
+$("readAloud").onchange = () => {
+  if (!$("readAloud").checked) speech?.cancel();
+  else if (!voice()) {
+    $("readAloud").checked = false;
+    $("feedback").hidden = false;
+    $("feedback").textContent = "当前浏览器没有可用的本地中文语音，仍可查看文字回复。";
+  }
+};
+speech?.getVoices();
+function answer(text) {
+  $("say").textContent = text;
+  speech?.cancel();
+  if (!$("readAloud").checked || !voice()) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.voice = voice();
+  utterance.lang = utterance.voice.lang;
+  speech.speak(utterance);
+}
+function record(input,reply) {
+  const turn = document.createElement("div");
+  turn.textContent = "你　"+input+"\n助手　"+reply;
+  $("turns").prepend(turn);
+  $("memoryState").textContent = "本页对话 · "+$("turns").childElementCount+" 轮";
+}
+$("clear").onclick = () => {
+  $("turns").replaceChildren();
+  $("memoryState").textContent = "本页对话 · 暂无记录";
+};
+function resetLog() {
+  $("log").textContent = "";
+  $("count").textContent = "FakeArm";
+  $("bar").style.width = "0";
+}
+function line(text) {
+  const div = document.createElement("div");
+  div.textContent = text;
+  $("log").append(div);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+function describe([op,x,y,z,speed]) {
+  if (op === "move") return "移动 ("+[x,y,z].join(", ")+") mm · "+speed+" mm/s";
+  if (op === "grip") return x ? "夹爪闭合" : "夹爪张开";
+  if (op === "rotate") return "腕部转至 "+Math.round(x*180/Math.PI)+"°";
+  return "机械臂回零";
+}
+function play(key, input) {
+  if (halted || running) return;
+  $("feedback").hidden = true;
+  const t = key === "ask" ? trace.delivery : trace[key];
+  const reply = key === "ask" ? t.reply : t.say;
+  resetLog();
+  controls.forEach(b => b.classList.toggle("active", b.dataset.key === key));
+  answer(reply);
+  record(input,reply);
+  $("cmd").value = "";
+  if (t.scenario) {
+    scene(key,-1);
+    $("targetInfo").textContent = key === "toast" ? "目标 · 桌面酒杯与对方手中的瓶子" : "目标 · 鱼头朝向主宾";
+    $("steps").textContent = key === "toast" ? "抓杯 → 跟随高度 → 回零" : "抓取 → 腕部旋转 → 放回 → 回零";
+  } else {
+    desktop(t.target);
+    const item = candidates.find(obj => obj.id === t.target);
+    $("targetInfo").textContent = "#"+item.id+" "+item.name+" · XY ("+item.xy_mm.join(", ")+") mm";
+    $("steps").textContent = t.steps.map(s => s.skill).join(" → ")+" · SafeArm → FakeArm";
+  }
+  if (key === "ask") {
+    $("execution").textContent = "视觉问答 · 推荐瓶装水";
+    $("steps").textContent = "点击「递给我水」确认递送。";
+    line("本轮仅回答，未生成动作。");
+    return;
+  }
+  let i = 0;
+  running = true;
+  controlsState();
+  function next() {
+    if (i >= t.plan.length) {
+      running = false;
+      controlsState();
+      $("execution").textContent = "回放完成 · 已回零";
+      return;
+    }
+    const action = t.plan[i];
+    if (t.scenario) scene(key,i);
+    const hold = t.hold_s && t.plan[i+1]?.[0] === "grip" && t.plan[i+1][1] === false;
+    i++;
+    $("execution").textContent = hold ? "等待接取 · "+hold+" 秒" : "回放中 · "+describe(action).split(" (")[0];
+    $("count").textContent = i+" / "+t.plan.length+" 步";
+    $("bar").style.width = (100*i/t.plan.length)+"%";
+    line(String(i).padStart(2,"0")+"  "+describe(action));
+    timer = setTimeout(next, hold ? hold*1000 : 650);
+  }
+  next();
+}
+function interrupt(stop) {
+  clearTimeout(timer);
+  running = false;
+  halted = stop;
+  controlsState();
+  speech?.cancel();
+  const text = stop ? "已急停 · 回放锁定" : "本轮已取消";
+  $("execution").textContent = text;
+  $("say").textContent = stop ? "已停止回放。解除急停后可重新下达指令。" : "已停止回放，等你下一条指令。";
+  line(text);
+}
+$("stop").onclick = () => interrupt(true);
+$("cancel").onclick = () => interrupt(false);
+$("release").onclick = () => {
+  halted = false;
+  controlsState();
+  $("execution").textContent = "等待指令";
+  $("say").textContent = "急停已解除，上一轮不会自动继续。";
+  line("解除急停");
+};
+for (const b of controls) {
+  const key = b.dataset.key;
+  b.onclick = () => play(key, key === "ask" ? trace.delivery.ask : trace[key].command);
+}
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const input = $("cmd").value.trim();
+  if (!input) return;
+  const text = input.replace(/[，,。.!！\s]/g,"");
+  if (text === "解除急停") { $("release").click(); return; }
+  if (text === "急停") { $("stop").click(); return; }
+  if (/^(停止|取消|取消任务|停下|别动)$/.test(text)) { $("cancel").click(); return; }
+  if (halted || running) {
+    $("feedback").hidden = false;
+    $("feedback").textContent = halted ? "请先解除急停。" : "正在回放，可先取消任务。";
+    return;
+  }
+  const commands = {
+    ask: ["我渴了","口渴了"], delivery:["把那瓶水递给我","递给我水","递水","递给我","把水递给我","给我水","把它递给我"],
+    tray:["苹果入盘","把苹果放进托盘","把苹果放到托盘","苹果放进托盘"],
+    toast:["来碰杯","碰杯","酒桌文化","干杯"], fish:["鱼头对准","鱼头对准主宾","鱼头"]
+  };
+  const key = Object.keys(commands).find(k => commands[k].includes(text));
+  if (key) play(key,input);
+  else {
+    const reply = "演示模式只回放上方五条指令，点选即可体验。";
+    answer(reply);
+    record(input,reply);
+  }
+};
+controlsState();
+</script>
+</body>
+</html>
