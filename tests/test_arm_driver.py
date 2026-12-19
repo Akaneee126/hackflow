@@ -1,9 +1,8 @@
 import math
-import struct
 import unittest
 
-from hackflow import kinematics, mcu_protocol
-from hackflow.arm import CartesianArm, SerialMcuArm
+from hackflow import kinematics
+from hackflow.arm import CartesianArm, JointArm
 
 G = kinematics.A6
 
@@ -34,90 +33,42 @@ class TestKinematics(unittest.TestCase):
             kinematics.inverse(5, 0, 20, G)
 
 
-class TestProtocol(unittest.TestCase):
-    def test_set_joints_roundtrip(self):
-        frame = mcu_protocol.pack_set_joints(7, [0.1, -0.2, 0.3, 0.4], 0.5, 1.2)
-        cmd, seq, payload, rest = mcu_protocol.try_parse(b"\x00\xff" + frame + b"tail")
-        self.assertEqual((cmd, seq), (mcu_protocol.CMD_SET_JOINTS, 7))
-        vals = struct.unpack("<6f", payload)
-        self.assertEqual(vals[:4], (0.10000000149011612, -0.20000000298023224,
-                                    0.30000001192092896, 0.40000000596046448))
-        self.assertAlmostEqual(vals[4], 0.5, places=6)
-        self.assertAlmostEqual(vals[5], 1.2, places=6)
-        self.assertEqual(rest, b"tail")
-
-    def test_corrupted_crc_rejected(self):
-        frame = bytearray(mcu_protocol.pack_set_joints(1, [0, 0, 0, 0], 0.0))
-        frame[-1] ^= 0xFF
-        self.assertIsNone(mcu_protocol.try_parse(bytes(frame)))
-
-    def test_incomplete_frame_waits(self):
-        frame = mcu_protocol.pack(mcu_protocol.CMD_HOME, 3)
-        self.assertIsNone(mcu_protocol.try_parse(frame[:4]))
-
-    def test_status_parse(self):
-        payload = struct.pack("<4f", 1, 2, 3, 4) + struct.pack("<4f", .1, .2, .3, .4) \
-            + struct.pack("<f", 0.75) + bytes([0x05, 42])
-        st = mcu_protocol.parse_status(payload)
-        self.assertEqual(st["joints_rad"], [1, 2, 3, 4])
-        self.assertEqual(st["faults"], 0x05)
-        self.assertEqual(st["max_temp_c"], 42)
-
-
-class FakeTransport:
+class RecordingJointArm(JointArm):
     def __init__(self):
-        self.written: list[bytes] = []
-        self.responses: list[bytes] = []
+        self.calls = []
 
-    def write(self, data: bytes) -> None:
-        self.written.append(data)
+    def set_joints(self, joints_rad, gripper, speed_cap=0.0):
+        self.calls.append(("set_joints", tuple(joints_rad), gripper, speed_cap))
 
-    def read(self, n: int) -> bytes:
-        return self.responses.pop(0) if self.responses else b""
+    def home(self):
+        self.calls.append(("home",))
 
-
-def status_frame(seq=1):
-    payload = struct.pack("<4f", 0, 0, 0, 0) + struct.pack("<4f", 0, 0, 0, 0) \
-        + struct.pack("<f", 0.0) + bytes([0, 30])
-    return mcu_protocol.pack(mcu_protocol.RESP_STATUS, seq, payload)
+    def stop(self):
+        self.calls.append(("stop",))
 
 
-class TestSerialArm(unittest.TestCase):
-    def test_cartesian_move_sends_joint_frame(self):
-        t = FakeTransport()
-        arm = CartesianArm(SerialMcuArm(t), G)
-        arm.move_to(200, 0, 60, speed=100)
-        cmd, seq, payload, _ = mcu_protocol.try_parse(t.written[-1])
-        self.assertEqual(cmd, mcu_protocol.CMD_SET_JOINTS)
-        joints = struct.unpack_from("<4f", payload, 0)
-        expect = kinematics.inverse(200, 0, 60, G)
-        for got, want in zip(joints, expect):
+class TestCartesianArm(unittest.TestCase):
+    def test_cartesian_move_sends_joint_command(self):
+        joint = RecordingJointArm()
+        CartesianArm(joint, G).move_to(200, 0, 60, speed=100)
+        name, joints, _, _ = joint.calls[-1]
+        self.assertEqual(name, "set_joints")
+        for got, want in zip(joints, kinematics.inverse(200, 0, 60, G)):
             self.assertAlmostEqual(got, want, places=5)
 
     def test_grip_and_home(self):
-        t = FakeTransport()
-        arm = CartesianArm(SerialMcuArm(t), G)
+        joint = RecordingJointArm()
+        arm = CartesianArm(joint, G)
         arm.grip(True)
-        _, _, payload, _ = mcu_protocol.try_parse(t.written[-1])
-        self.assertAlmostEqual(struct.unpack_from("<f", payload, 16)[0], 1.0, places=6)
+        self.assertEqual(joint.calls[-1][2], 1.0)
         arm.home()
-        cmd, _, _, _ = mcu_protocol.try_parse(t.written[-1])
-        self.assertEqual(cmd, mcu_protocol.CMD_HOME)
-
-    def test_status_query_parses_response(self):
-        t = FakeTransport()
-        t.responses = [b"noise" + status_frame()]
-        arm = SerialMcuArm(t)
-        st = arm.status()
-        self.assertIsNotNone(st)
-        self.assertEqual(st["max_temp_c"], 30)
+        self.assertEqual(joint.calls[-1], ("home",))
 
     def test_unreachable_target_sends_nothing(self):
-        t = FakeTransport()
-        arm = CartesianArm(SerialMcuArm(t), G)
+        joint = RecordingJointArm()
         with self.assertRaises(ValueError):
-            arm.move_to(9999, 0, 0, 100)
-        self.assertEqual(t.written, [])
+            CartesianArm(joint, G).move_to(9999, 0, 0, 100)
+        self.assertEqual(joint.calls, [])
 
 
 if __name__ == "__main__":

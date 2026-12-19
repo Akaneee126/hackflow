@@ -96,7 +96,7 @@ class State:
         self.cal_points: list[dict] = []  # collected calibration point pairs
         self.chess_preview = None
         self.chess_stage = ""
-        # The web process never owns a motor transport, even with a legacy MCU environment.
+        # The web process never owns a motor transport; real drivers run in separate bench scripts.
         self.arm = FakeArm()
         self.arm_log = self.arm.log
         self.skills = Skills(SafeArm(self.arm, self.safety), self.cal, CFG)
@@ -349,6 +349,11 @@ def camera_start(client: str = ""):
             reopened = s.cam is None
             if reopened:
                 s.cam = open_camera(s.camera_spec)
+                if hasattr(s.cam, "set_settings") and CFG.get("camera_exposure_us"):
+                    try:
+                        s.cam.set_settings(CFG.get("camera_exposure_us"), CFG.get("camera_gain_db"))
+                    except RuntimeError:
+                        pass  # defaults are a starting point; the settings endpoint can override
                 frame = s.cam.read()
                 if frame.shape != s.frame_shape:
                     cal, calibrated = load_calibration(frame.shape)
@@ -661,6 +666,24 @@ def clear_conversation(cmd: Command):
         s.lock.release()
 
 
+def run_scenario_preview(s, kind):
+    """酒桌文化 / 鱼头对准: dry-run on a recording arm. The web process never drives motors."""
+    from . import scenarios
+    if not s.lock.acquire(blocking=False):
+        raise HTTPException(409, "任务正在进行，可说“取消任务”")
+    try:
+        with s.vision_lock:
+            found = local_detections(s, read_camera(s).copy())
+        try:
+            return scenarios.plan_scenario(kind, found["objects"], found["object_map"],
+                                           s.cal, CFG, s.safety)
+        except (scenarios.ScenarioError, SafetyError, Stopped, ValueError) as e:
+            return {"mode": "scenario", "scenario": kind, "say": f"这个场景先不动：{e}",
+                    "steps": [], "execution_mode": "preview", "error": str(e)}
+    finally:
+        s.lock.release()
+
+
 @app.post("/api/command")
 def command(cmd: Command):
     s = state()
@@ -673,6 +696,9 @@ def command(cmd: Command):
         return {"mode": mode, "say": "已急停。", "steps": []}
     if mode == "cancel":
         return cancel_task()
+    kind = dialogue.scenario_kind(text)
+    if kind:
+        return run_scenario_preview(s, kind)
     if cmd.virtual_table and not cmd.simulate:
         raise HTTPException(400, "虚拟桌面仅可用于 MuJoCo 仿真")
     if not s.lock.acquire(blocking=False):
@@ -961,21 +987,25 @@ def desktop_request(request):
 def open_viewer(request: Request):
     global _viewer, _heartbeat
     desktop_request(request)
-    if os.name != "nt":
-        raise HTTPException(409, "桌面预览需要 Windows")
+    if os.name != "nt" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise HTTPException(409, "桌面预览需要图形会话(未检测到 DISPLAY 或 WAYLAND_DISPLAY)")
     with _viewer_lock:
         if _viewer is None or _viewer.poll() is not None:
             _heartbeat = 0
             env = dict(os.environ, HACKFLOW_PORT=str(request.scope["server"][1]),
                        HACKFLOW_PYTHON=sys.executable, HACKFLOW_SESSION=_session)
-            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             try:
-                _viewer = subprocess.Popen(
-                    [str(shell), "-NoProfile", "-Command",
-                     "& $env:HACKFLOW_PYTHON -u -m scripts.monitor_mujoco; exit $LASTEXITCODE"],
-                    cwd=ROOT, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+                if os.name == "nt":
+                    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                    _viewer = subprocess.Popen(
+                        [str(shell), "-NoProfile", "-Command",
+                         "& $env:HACKFLOW_PYTHON -u -m scripts.monitor_mujoco; exit $LASTEXITCODE"],
+                        cwd=ROOT, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+                else:
+                    _viewer = subprocess.Popen([sys.executable, "-u", "-m", "scripts.monitor_mujoco"],
+                                               cwd=ROOT, env=env)
             except OSError as exc:
-                raise HTTPException(503, f"PowerShell 启动失败 · {exc}") from exc
+                raise HTTPException(503, f"预览进程启动失败 · {exc}") from exc
         return {"pid": _viewer.pid}
 
 

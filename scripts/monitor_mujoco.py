@@ -11,7 +11,11 @@ from hackflow.simulation import cad_scene
 
 
 def main():
-    ctypes.windll.kernel32.SetConsoleTitleW("Hackflow | MuJoCo 实时监视")
+    title = "Hackflow | MuJoCo 实时监视"
+    if os.name == "nt":
+        ctypes.windll.kernel32.SetConsoleTitleW(title)
+    else:
+        print(f"\033]0;{title}\007", end="", flush=True)
     port = int(os.environ["HACKFLOW_PORT"])
     client = build_opener(ProxyHandler({}))
 

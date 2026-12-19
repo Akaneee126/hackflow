@@ -1,4 +1,5 @@
 .venv/
+.venv-linux/
 .simenv/
 .scratch/
 __pycache__/
@@ -11,3 +12,4 @@ __pycache__/
 /config/calibration.json
 /sim/assets/step_assembly_reference.stl
 /sim/demo.png
+MvSdkLog/

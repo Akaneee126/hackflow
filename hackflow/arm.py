@@ -1,9 +1,8 @@
 """Arm interfaces.
 
 Arm         – Cartesian (x, y, z) interface used by skills.py.
-JointArm    – joint-space interface used by real 4-axis arms (H7 MCU in our case).
-SerialMcuArm– JointArm over the NUC<->H7 serial protocol (mcu_protocol.py).
-Im6014Yaw   – base yaw axis driver (Unitree IM6014 over RS485, im6014_protocol.py).
+JointArm    – joint-space interface used by real 4-axis arms (host-driven, no MCU).
+Im6014Yaw  – base yaw axis driver (Unitree IM6014 over RS485, im6014_protocol.py).
 HybridJointArm – JointArm split: joints[0] -> IM6014 yaw, joints[1:] + gripper -> RS05 set.
 CartesianArm– Arm adapter: IK (kinematics.py) + a JointArm.
 FakeArm     – records calls instead of moving anything.
@@ -14,7 +13,7 @@ from __future__ import annotations
 import math
 import threading
 
-from . import im6014_protocol, mcu_protocol, kinematics
+from . import im6014_protocol, kinematics
 from .safety import Safety
 
 
@@ -26,6 +25,10 @@ class Arm:
         raise NotImplementedError
 
     def home(self) -> None:
+        raise NotImplementedError
+
+    def rotate_tool(self, rad: float) -> None:
+        """Roll the tool (J4) to an absolute angle in rad."""
         raise NotImplementedError
 
 
@@ -43,48 +46,6 @@ class JointArm:
 
     def status(self) -> dict | None:
         return None
-
-
-class SerialMcuArm(JointArm):
-    """Talks to the H7 motion controller. transport: write(bytes), read(n)->bytes (b"" on timeout)."""
-
-    def __init__(self, transport, query_after_set: bool = False):
-        self.t = transport
-        self.seq = 0
-        self.query_after_set = query_after_set
-        self.last_status: dict | None = None
-
-    def _send(self, frame: bytes) -> None:
-        self.t.write(frame)
-
-    def _next_seq(self) -> int:
-        self.seq = (self.seq + 1) & 0xFF
-        return self.seq
-
-    def set_joints(self, joints_rad, gripper: float, speed_cap: float = 0.0) -> None:
-        self._send(mcu_protocol.pack_set_joints(self._next_seq(), joints_rad, gripper, speed_cap))
-        if self.query_after_set:
-            self.status()
-
-    def home(self) -> None:
-        self._send(mcu_protocol.pack(mcu_protocol.CMD_HOME, self._next_seq()))
-
-    def stop(self) -> None:
-        self._send(mcu_protocol.pack(mcu_protocol.CMD_STOP, self._next_seq()))
-
-    def status(self) -> dict | None:
-        self._send(mcu_protocol.pack(mcu_protocol.CMD_QUERY, self._next_seq()))
-        buf = b""
-        for _ in range(4):
-            chunk = self.t.read(64)
-            if not chunk:
-                break
-            buf += chunk
-            parsed = mcu_protocol.try_parse(buf)
-            if parsed and parsed[0] == mcu_protocol.RESP_STATUS:
-                self.last_status = mcu_protocol.parse_status(parsed[2])
-                return self.last_status
-        return self.last_status
 
 
 class Im6014Yaw:
@@ -365,6 +326,15 @@ class CartesianArm(Arm):
         self.joints = [0.0, 0.0, 0.0, 0.0]
         self.gripper = 0.0
 
+    def rotate_tool(self, rad: float) -> None:
+        if not math.isfinite(rad):
+            raise ValueError("invalid tool angle")
+        lo, hi = self.geom.limits[3]
+        goal = list(self.joints)
+        goal[3] = min(max(rad, lo), hi)
+        self.ja.set_joints(goal, self.gripper, 0.0)
+        self.joints = goal
+
 
 class FakeArm(Arm):
     """Records calls instead of moving anything."""
@@ -380,6 +350,9 @@ class FakeArm(Arm):
 
     def home(self):
         self.log.append(("home",))
+
+    def rotate_tool(self, rad):
+        self.log.append(("rotate", round(rad, 3)))
 
 
 class SafeArm(Arm):
@@ -401,3 +374,9 @@ class SafeArm(Arm):
     def home(self):
         self.safety.check_stop()
         self.arm.home()
+
+    def rotate_tool(self, rad):
+        self.safety.check_stop()
+        if not math.isfinite(rad):
+            raise ValueError("invalid tool angle")
+        self.arm.rotate_tool(rad)

@@ -28,7 +28,7 @@
 | 模块 | 文件 | 状态 |
 |---|---|---|
 | 相机抽象（摄像头 / 图片） | `camera.py` | 已实现，微星笔记本摄像头经网页实测 |
-| 海康 MVS 取图 | `camera.py` | 未做，需在 NUC 上 |
+| 海康 MVS 取图 | `mvs_camera.py` | 已实现；Windows 与 NUC（Ubuntu 24.04）上 CS016 均实测取图 |
 | VA-1 背景差分 | `perception.py` | 已实现，仅用合成图测过 |
 | VA-2 Set-of-Mark | `perception.py` | 已实现，仅用合成图测过 |
 | LA 规划与校验 | `plan.py` | 已实现，离线测试通过 |
@@ -41,7 +41,7 @@
 | 高擎机械臂适配 | `arm.py` | 不再需要，自搓臂驱动见 HARDWARE.md |
 | 语音输入输出 | 浏览器 SpeechRecognition + TTS | 输入已实现（Chrome 联网识别，识别后自动发送），未用真实麦克风验证 |
 
-测试：`python -m unittest discover -s tests -t .`，共 56 项，全部通过。
+测试：`python -m unittest discover -s tests -t .`，共 133 项，全部通过（1 项需要 vcan0–vcan3，未建立时跳过）。
 
 ## 3. VA-1 背景差分
 
@@ -140,9 +140,9 @@ p_table = c + (p_top − c) · (1 − h / Hc)
 每次发给机械臂的目标点必须通过 `safety.py`：
 1. 点在配置的工作空间长方体内，否则拒绝。
 2. 速度不超过配置的上限。
-3. 每条运动指令前检查急停标志（文件 `/tmp/hackflow_stop`，Windows 下为项目目录里的 `STOP` 文件），存在则立即中止。
+3. 每条运动指令前检查急停标志（项目根目录下的 `STOP` 文件，由配置项 `stop_file` 决定，各平台一致），存在则立即中止。
 
-机械臂通过 `Arm` 接口访问：`move_to(x, y, z)`、`grip(on)`、`home()`。目前实现一个只打印日志的 `FakeArm`。拿到高擎 SDK 后只需新增一个 `Arm` 子类，其余代码不变。
+机械臂通过 `Arm` 接口访问：`move_to(x, y, z)`、`grip(on)`、`home()`。网页进程只使用只记录调用的 `FakeArm`。真机路径为纯上位机：`SafeArm` → `CartesianArm`（IK）→ `MotionController`（梯形插补）→ `HybridJointArm`。J1 偏航由 IM6014 经 RS485 驱动，J2/J3/J4 与夹爪由四台 RS05 经 SocketCAN 驱动，不使用 MCU。真机驱动在独立的台架脚本中运行。
 
 ## 8. 为什么不用端到端 VLA 或让 VLM 直接控制
 

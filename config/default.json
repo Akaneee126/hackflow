@@ -1,6 +1,8 @@
 {
   "_note": "workspace / z / drop_zones / handover are placeholders; replace with the real arm limits and measured positions",
-  "camera": "webcam:0",
+  "camera": "mvs:0",
+  "camera_exposure_us": 30000,
+  "camera_gain_db": 10,
   "diff_threshold": 18,
   "camera_height_mm": 1000,
   "workspace_mm": {"x": [150, 450], "y": [-250, 250], "z": [20, 300]},
@@ -13,8 +15,6 @@
   "calibration_file": "config/calibration.json",
   "arm": {
     "_note": "Geometry and joint limits come from the A6 URDF via hackflow.kinematics.A6. Motor zero and direction require bench calibration.",
-    "mcu_port": "/dev/ttyUSB0",
-    "mcu_baud": 115200,
     "motors": {
       "_note": "J1 yaw = IM6014 (RS485); J2/J3/J4 + gripper = RS05 (CAN 1Mbps via USB_CANHUB). CAN channel order depends on NUC enumeration - verify per channel.",
       "yaw": {"type": "IM6014", "bus": "RS485", "device": "/dev/ttyUSB1", "baud": 4000000, "id": 0, "gear_ratio": 38.0, "_gear_note": "VERIFY on bench: rotate output shaft exactly 1 turn, rotor revolutions = ratio"},
