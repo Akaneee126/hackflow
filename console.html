@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hackflow · 机械臂调试台 | 离线演示</title>
+<link rel="icon" href="logo.svg?v=19">
+<title>0x19 · 机械臂调试台 | 离线演示</title>
 <style>
 /* Keep the layout, card treatment and controls of static/index.html. */
 :root { --bg:#f4f7fb; --card:#fff; --ink:#172033; --muted:#617085; --line:#e5eaf2; --blue:#2563eb; --red:#dc2626 }
@@ -73,7 +74,7 @@ summary { cursor:pointer; font-weight:600 }
 </head>
 <body>
 <header>
-  <h1><span>hackflow</span> · 机械臂调试台</h1>
+  <h1><span>0x19</span> · 机械臂调试台</h1>
   <div class="badge">离线演示 · 预设指令 / FakeArm 回放</div>
   <a href="./index.html">← 返回演示首页</a>
 </header>
@@ -130,11 +131,11 @@ summary { cursor:pointer; font-weight:600 }
     </details>
   </section>
 </main>
-<script src="./trace.js"></script>
+<script src="./trace.js?v=19"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const trace = window.HACKFLOW_TRACE;
+const trace = window.DESK_TRACE;
 const controls = Array.from(document.querySelectorAll("[data-key]"));
 const candidates = trace.delivery.candidates;
 const originalNote = $("note").textContent;

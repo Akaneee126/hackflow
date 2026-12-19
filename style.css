@@ -11,7 +11,7 @@ img,svg,video{display:block}
 header{border-bottom:1px solid #ffffff14}
 .bar,.tools,.brand,.ctrl,.row,.intro,.controls,footer,footer a,.toggle,.badge,.hud,.ptitle,.cmd,.switcher,.data,.stat,.who,.bubble,.flow,.pill{display:flex;align-items:center}
 .bar{height:clamp(60px,8vh,82px)}
-.brand{font:700 25px/1 Arial,sans-serif;letter-spacing:-1.1px;gap:10px}
+.brand{font:700 29px/1 var(--mono);letter-spacing:-1px;gap:10px}
 .brand img{width:33px}
 .name{margin-left:19px;padding-left:19px;border-left:1px solid #37393e;color:#bbc0c7;line-height:19px;font-size:14px}
 .tools{margin-left:auto;gap:12px}

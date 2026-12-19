@@ -26,7 +26,7 @@ const scenes=[
   ['toast','toast','碰杯彩蛋','BONUS 01  /  TOAST','碰杯也懂<em>人情世故</em>','场景预览 · 对方杯口使用演示高度曲线'],
   ['fish','fish','鱼头对准','BONUS 02  /  TABLE MANNERS','鱼头一转，<em>主宾就位</em>','场景预览 · 已指定鱼头方向，按相对方位计算旋转角']
 ];
-const trace=window.HACKFLOW_TRACE, robot=$('#robot'), panel=$('#panel'), scrub=$('#scrub'), music=$('#music');
+const trace=window.DESK_TRACE, robot=$('#robot'), panel=$('#panel'), scrub=$('#scrub'), music=$('#music');
 const recording=new URLSearchParams(location.search).has('record');
 const clamp=(v,lo=0,hi=1)=>Math.max(lo,Math.min(v,hi));
 const pad=n=>String(n).padStart(2,'0'), clock=n=>pad(Math.floor(n/60))+':'+pad(Math.floor(n)%60);
@@ -74,10 +74,10 @@ function mount(i){
   }
   if(i>2){
     const toast=i===3, item=trace[id];
-    panel.innerHTML=title(ic,toast?'酒桌文化':'鱼头对准','技能预览')+`<div class="sequence">
+    panel.innerHTML=title(ic,toast?'碰杯礼仪':'鱼头对准','技能预览')+`<div class="sequence">
       ${bubble(item.say)}
       <div><div class="detail">${toast?'杯口高度差':'腕部旋转角'}</div><div class="big" id="measure"></div>
-      <div class="detail">${toast?'杯口至少低 25 mm。对方压低就跟降，抬杯时每步最多升 15 mm。':'找出鱼身长轴，计算鱼头与主宾的夹角。旋转后原位放回，手腕再回正。'}</div></div>
+      <div class="detail">${toast?'<em>0x19 就是十进制的 25。</em>碰杯时，我的杯口至少比你低 25 毫米。':'找出鱼身长轴，计算鱼头与主宾的夹角。旋转后原位放回，手腕再回正。'}</div></div>
       <div><label class="stat" for="tune">${toast?'主宾杯口高度':'主宾方位'}<em id="tuned"></em></label>
       <input type="range" id="tune" min="${toast?50:-90}" max="${toast?180:90}" step="1"></div></div>
       ${btn('repeat','重播彩蛋')}`;
@@ -305,7 +305,7 @@ function bind(){
   });
   const dialog=$('#dialog');
   const origin=location.protocol==='file:'?'https://akaneee126.github.io/hackflow/':new URL('./',location.href).href;
-  const urls=[['','完整演示 · 60 秒'],...scenes.map(([id,ic,name])=>['#'+id,name]),['#tray','苹果入盘'],['console.html','前端调试台'],['media/hackflow.mp4','MP4 视频']];
+  const urls=[['','完整演示 · 60 秒'],...scenes.map(([id,ic,name])=>['#'+id,name]),['#tray','苹果入盘'],['console.html','前端调试台'],['media/0x19.mp4','MP4 视频']];
   $('#links').innerHTML=urls.map(([path,name])=>`<button data-url="${origin+path}">${name}<span>复制链接</span></button>`).join('');
   $('#share').onclick=()=>{rememberPlaying=playing;pause();dialog.showModal()};
   $('#links').onclick=async e=>{
