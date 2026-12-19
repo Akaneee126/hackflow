@@ -34,6 +34,7 @@ em{color:var(--accent);font-style:normal}
 .stage{display:grid;grid-template-columns:minmax(0,2.08fr) minmax(330px,1fr);gap:clamp(14px,1.6vw,24px)}
 #visual,aside{border-radius:18px;background:var(--surface);overflow:hidden;position:relative;isolation:isolate}
 #visual{aspect-ratio:5/3;container-type:inline-size}
+#visual>div{scroll-margin-top:100vh}
 #visual>div,#desk img,#boxes,#robot,#scan,#visual>div>svg{width:100%;height:100%;position:absolute;inset:0}
 #desk img{object-fit:cover}
 #boxes{z-index:1}
